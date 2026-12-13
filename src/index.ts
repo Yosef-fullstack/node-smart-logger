@@ -7,18 +7,9 @@ import { AsyncLocalStorage } from 'async_hooks';
 import 'winston-cloudwatch';
 import { v4 as uuidv4 } from 'uuid';
 import { Request, Response, NextFunction } from 'express';
-import { validateLoggerContext, validateServiceName, sanitizeForLogging } from './validation';
-import { checkRateLimit } from './rate-limiting';
-import { setCloudWatchTransport, shutdownLogger } from './graceful-shutdown';
-
-// Types (interface) for CloudWatch transport
-interface CloudWatchTransportOptions {
-    logGroupName: string;
-    logStreamName: string;
-    awsRegion: string;
-    messageFormatter?: (info: any) => string;
-    format?: winston.Logform.Format;
-}
+import { validateLoggerContext, sanitizeForLogging, validateLogLevel } from './validation';
+import { shutdownLogger } from './graceful-shutdown';
+import { checkRateLimit, getRateLimitMetrics, resetRateLimit } from './rate-limiting';
 
 // Types (interface) for logger context
 interface LoggerContext {
@@ -30,6 +21,21 @@ interface LoggerContext {
     [key: string]: any;
 }
 
+// Options (interface) for creation of the logger.
+interface LoggerOptions {
+    level?: string;
+    logDir?: string;
+    consoleEnabled?: boolean;
+    fileEnabled?: boolean;
+}
+
+// Options for HTTP logger middleware.
+interface HttpLoggerOptions {
+    format?: string;
+    logOnlyAuthErrors?: boolean;
+    skipLogging?: boolean;
+}
+
 // Interface extension for winston.Logger
 interface ExtendedLogger extends winston.Logger {
     setContext: (context: LoggerContext) => void;
@@ -38,18 +44,8 @@ interface ExtendedLogger extends winston.Logger {
     generateTraceId: () => string;
     withOperationContext: (contextData?: LoggerContext, callback?: () => void) => any;
     shutdown: () => Promise<void>;
-}
-
-// Options (interface) for creation of the logger.
-interface LoggerOptions {
-    [key: string]: any;
-}
-
-// Options (interface) for the HTTP logger middleware.
-interface HttpLoggerOptions {
-    format?: string;
-    logOnlyAuthErrors?: boolean;
-    skipLogging?: boolean;
+    getRateLimitMetrics: () => ReturnType<typeof getRateLimitMetrics>;
+    resetRateLimit: () => void;
 }
 
 // Creating AsyncLocalStorage for storing the logging context
@@ -75,11 +71,6 @@ const colors = {
     debug: 'blue',
 };
 winston.addColors(colors);
-
-const level = (): string => {
-    const env = process.env.NODE_ENV || 'development';
-    return env === 'development' ? 'debug' : 'info';
-};
 
 /**
  * Generates a unique identifier for tracking requests
@@ -116,17 +107,6 @@ function clearContext(): void {
 }
 
 /**
- * Sets the log format based on an environment variable
- * @returns {string} 'text' OR 'json'
- */
-const logFormat = (): string => {
-    // By default, use text format for development and json for production.
-    const defaultFormat = process.env.NODE_ENV === 'development' ? 'text' : 'json';
-    // but it possible to customize that via LOG_FORMAT variable
-    return process.env.LOG_FORMAT || defaultFormat;
-};
-
-/**
  * @param {string} service
  * @param {string|null} customLogDir
  * @param {LoggerOptions} options - Additional options for the logger
@@ -134,8 +114,6 @@ const logFormat = (): string => {
  */
 function createLoggerFunction(service: string, customLogDir: string | null = null, options: LoggerOptions = {}): ExtendedLogger {
     // Validate service name
-    const validatedServiceName = validateServiceName(service);
-
     if (!service) {
         service = 'default';
         console.warn('Logger service name not provided, using "default".');
@@ -144,13 +122,20 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
     const env = process.env.NODE_ENV || 'development';
     const hostname = os.hostname();
 
+    // Resolve level with precedence: options.level > LOG_LEVEL > NODE_ENV default
+    const resolvedLevel = options.level
+        ? validateLogLevel(options.level)
+        : (process.env.LOG_LEVEL ? validateLogLevel(process.env.LOG_LEVEL) : (env === 'development' ? 'debug' : 'info'));
+
+    // Resolve base log directory: options.logDir > customLogDir > LOG_DIR > ./logs
     let baseDir: string;
-    if (customLogDir && path.isAbsolute(customLogDir)) {
-        baseDir = customLogDir;
-    } else if (customLogDir) {
-        baseDir = path.resolve(process.cwd(), customLogDir);
+    const envLogDir = process.env.LOG_DIR;
+    const selectedLogDir = options.logDir || customLogDir || envLogDir || 'logs';
+
+    if (selectedLogDir && path.isAbsolute(selectedLogDir)) {
+        baseDir = selectedLogDir;
     } else {
-        baseDir = path.resolve(process.cwd(), 'logs');
+        baseDir = path.resolve(process.cwd(), selectedLogDir);
     }
 
     const logDir = path.join(baseDir, service);
@@ -163,28 +148,31 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
         }
     }
 
-    const consoleFormat = logFormat() === 'text' ? winston.format.combine(
+    // Determine format based on LOG_FORMAT environment variable
+    const logFormat = process.env.LOG_FORMAT || 'text';
+
+    const consoleFormat = winston.format.combine(
         winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss:ms' }),
         winston.format.colorize({ all: true }),
         winston.format.printf(
             (info: any) => {
                 const context = getContext();
                 const traceId = context.traceId || '-';
-                const requestId = context.requestId || '-';
+                const operationId = context.operationId || '-';
                 // Sanitize message to prevent log injection
                 const sanitizedMessage = sanitizeForLogging(info.message);
-                return `${info.timestamp} [${service}] ${info.level} [${traceId}] [${requestId}]: ${sanitizedMessage}${info.stack ? '\n' + info.stack : ''}`;
+                const opStr = operationId !== '-' ? ` [op:${operationId}]` : '';
+                return `${info.timestamp} [${service}] ${info.level} [${traceId}]${opStr}: ${sanitizedMessage}${info.stack ? '\n' + info.stack : ''}`;
             }
         )
-    ) : winston.format.json();
+    );
 
-    const fileFormat = logFormat() === 'text' ? winston.format.combine(
+    const fileFormat = winston.format.combine(
         winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss:ms' }),
-        winston.format.printf(
+        logFormat === 'json' ? winston.format.json() : winston.format.printf(
             (info: any) => {
                 const context = getContext();
                 const traceId = context.traceId || '-';
-                const requestId = context.requestId || '-';
                 const operationId = context.operationId || '-';
                 const deviceId = context.deviceId || '-';
                 const userId = context.userId || '-';
@@ -200,7 +188,7 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
                 return `${info.timestamp} [${info.service}] ${info.level.toUpperCase()} ${contextStr}: ${sanitizedMessage}${info.stack ? '\n' + info.stack : ''}`;
             }
         )
-    ) : winston.format.json();
+    );
 
     const cloudwatchFormat = winston.format.combine(
         winston.format.timestamp(),
@@ -213,54 +201,68 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
         info.hostname = hostname;
         info.environment = env;
 
-        if (context.traceId) info.traceId = context.traceId;
-        if (context.requestId) info.requestId = context.requestId;
-        if (context.userId) info.userId = context.userId;
-        if (context.deviceId) info.deviceId = context.deviceId;
+        // Merge entire validated context into info (includes operationId and custom keys)
+        if (context && typeof context === 'object') {
+            Object.assign(info, context);
+        }
 
-        // Sanitize metadata to prevent log injection
+        // Sanitize message to prevent log injection
         if (info.message) {
             info.message = sanitizeForLogging(info.message);
+        }
+
+        // Optionally sanitize top-level string meta fields
+        for (const key of Object.keys(info)) {
+            if (typeof info[key] === 'string' && key !== 'stack') {
+                info[key] = sanitizeForLogging(info[key]);
+            }
         }
 
         return info;
     });
 
-    const transports: winston.Transports[] = [
-        new winston.transports.Console({
-            format: consoleFormat,
-        }),
-    ];
+    const transports: winston.Transports[] = [];
 
-    // Adding file transports
-    transports.push(
-        new winston.transports.File({
-            filename: path.join(logDir, 'error.log'),
-            level: 'error',
-            format: winston.format.combine(
-                addMetadata(),
-                fileFormat
-            ),
-            maxsize: 10 * 1024 * 1024, // 10MB
-            maxFiles: 5,
-            tailable: true,
-            zippedArchive: true
-        })
-    );
+    // Console transport (toggle via options.consoleEnabled; default on)
+    if (options.consoleEnabled !== false) {
+        transports.push(
+            new winston.transports.Console({
+                format: consoleFormat,
+            })
+        );
+    }
 
-    transports.push(
-        new winston.transports.File({
-            filename: path.join(logDir, 'combined.log'),
-            format: winston.format.combine(
-                addMetadata(),
-                fileFormat
-            ),
-            maxsize: 10 * 1024 * 1024, // 10MB
-            maxFiles: 5,
-            tailable: true,
-            zippedArchive: true
-        })
-    );
+    // File transports (toggle via options.fileEnabled; default on)
+    if (options.fileEnabled !== false) {
+        transports.push(
+            new winston.transports.File({
+                filename: path.join(logDir, 'error.log'),
+                level: 'error',
+                format: winston.format.combine(
+                    addMetadata(),
+                    fileFormat
+                ),
+                maxsize: 10 * 1024 * 1024, // 10MB
+                maxFiles: 5,
+                tailable: true,
+                zippedArchive: true
+            })
+        );
+
+        transports.push(
+            new winston.transports.File({
+                filename: path.join(logDir, 'combined.log'),
+                format: winston.format.combine(
+                    addMetadata(),
+                    fileFormat
+                ),
+                maxsize: 10 * 1024 * 1024, // 10MB
+                maxFiles: 5,
+                tailable: true,
+                zippedArchive: true
+            })
+        );
+    }
 
     // Add CloudWatch transport if configured
     if (process.env.AWS_CLOUDWATCH_ENABLED === 'true') {
@@ -270,14 +272,6 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
                     logGroupName: process.env.AWS_CLOUDWATCH_GROUP || `IoTMonSys-${service}`,
                     logStreamName: process.env.AWS_CLOUDWATCH_STREAM || `${hostname}-${new Date().toISOString().slice(0, 10)}`,
                     awsRegion: process.env.AWS_REGION || 'us-east-1',
-                    messageFormatter: ({ level, message, ...meta }: { level: string; message: string; [key: string]: any }) => {
-                        return JSON.stringify({
-                            level,
-                            message,
-                            ...meta,
-                            timestamp: new Date().toISOString()
-                        });
-                    },
                     format: winston.format.combine(
                         addMetadata(),
                         cloudwatchFormat
@@ -290,7 +284,7 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
     }
 
     const logger = winston.createLogger({
-        level: level(),
+        level: resolvedLevel,
         levels,
         format: winston.format.combine(
             winston.format.errors({ stack: true }),
@@ -300,11 +294,50 @@ function createLoggerFunction(service: string, customLogDir: string | null = nul
         exitOnError: false,
     }) as ExtendedLogger;
 
+    // Create rate limiting wrapper for logger methods
+    const createRateLimitedMethod = (originalMethod: Function, level: string) => {
+        return function(this: ExtendedLogger, message: string, ...args: any[]) {
+            const shouldLog = checkRateLimit(level as any);
+
+            if (shouldLog.allowed && shouldLog.sampled) {
+                // Log with sampling indicator
+                const sampledMessage = `[SAMPLED] ${message}`;
+                return originalMethod.call(this, sampledMessage, ...args);
+            } else if (shouldLog.allowed) {
+                // Log normally
+                return originalMethod.call(this, message, ...args);
+            }
+            // Rate limited - don't log
+            return undefined;
+        };
+    };
+
+    // Store original methods before wrapping
+    const originalInfo = logger.info.bind(logger);
+    const originalError = logger.error.bind(logger);
+    const originalWarn = logger.warn.bind(logger);
+    const originalDebug = logger.debug.bind(logger);
+    const originalHttp = logger.http.bind(logger);
+
+    // Apply rate limiting to all logger methods
+    logger.info = createRateLimitedMethod(originalInfo, 'info');
+    logger.error = createRateLimitedMethod(originalError, 'error');
+    logger.warn = createRateLimitedMethod(originalWarn, 'warn');
+    logger.debug = createRateLimitedMethod(originalDebug, 'debug');
+    logger.http = createRateLimitedMethod(originalHttp, 'http');
+
     // Extending the logger with methods for working with context
     logger.setContext = setContext;
     logger.getContext = getContext;
     logger.clearContext = clearContext;
     logger.generateTraceId = generateTraceId;
+
+    // Add rate limiting methods
+    logger.getRateLimitMetrics = getRateLimitMetrics;
+    logger.resetRateLimit = resetRateLimit;
+
+    // Add shutdown method
+    logger.shutdown = shutdownLogger;
 
     // Adding a convenient method for creating an operational context
     logger.withOperationContext = function(contextData: LoggerContext = {}, callback?: () => any): any {
@@ -379,20 +412,17 @@ function createHttpLoggerMiddleware(loggerInstance: ExtendedLogger, options: Htt
     const morganOptions: ExtendedMorganOptions = {
         stream: {
             write: (message: string) => {
-                const level = logOnlyAuthErrors ? 'warn' : 'http';
-                loggerInstance[level](message.trim());
+                const context = getContext();
+                const level = context.level || 'http';
+                loggerInstance.log(level, message.trim());
             },
+        },
+        skip: (req: Request, res: Response) => {
+            return logOnlyAuthErrors && res.statusCode < 400;
         },
     };
 
-    if (logOnlyAuthErrors && env === 'production') {
-        morganOptions.skip = (req: Request, res: Response) => res.statusCode !== 401 && res.statusCode !== 403;
-    } else if (logOnlyAuthErrors && env !== 'production') {
-        return (req: Request, res: Response, next: NextFunction) => next();
-    }
-
-    // Combining middleware for tracing with morgan
-    return (req: Request, res: Response, next: NextFunction): void => {
+    return (req: Request, res: Response, next: NextFunction) => {
         traceMiddleware(req, res, () => {
             morgan(format, morganOptions)(req, res, next);
         });
@@ -400,48 +430,63 @@ function createHttpLoggerMiddleware(loggerInstance: ExtendedLogger, options: Htt
 }
 
 /**
- * Creates middleware for error handling and logging
+ * Creates middleware for logging errors in Express applications.
  * @param {ExtendedLogger} loggerInstance - Instance of Winston logger
- * @returns {Function} - Error handling middleware
+ * @returns {Function} - Express error middleware.
  */
-function createErrorLoggerMiddleware(loggerInstance: ExtendedLogger): (err: Error, req: Request, res: Response, next: NextFunction) => void {
-    return (err: Error, req: Request, res: Response, next: NextFunction): void => {
-        const context = loggerInstance.getContext();
+function createErrorLoggerMiddleware(loggerInstance: ExtendedLogger): (err: any, req: Request, res: Response, next: NextFunction) => void {
+    return (err: any, req: Request, res: Response, next: NextFunction): void => {
+        const context = getContext();
         const traceId = context.traceId || '-';
-        const requestId = context.requestId || '-';
+        const operationId = context.operationId || '-';
 
-        loggerInstance.error(`Error processing request: ${err.message}`, {
-            error: err.stack,
-            url: req.originalUrl,
-            method: req.method,
-            body: req.body,
-            params: req.params,
-            query: req.query,
-            traceId,
-            requestId
+        loggerInstance.error('Request error occurred', {
+            error: {
+                message: err.message,
+                stack: err.stack,
+                name: err.name,
+            },
+            request: {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                body: req.body,
+                params: req.params,
+                query: req.query,
+            },
+            response: {
+                statusCode: res.statusCode,
+            },
+            context: {
+                traceId,
+                operationId,
+            },
         });
 
         next(err);
     };
 }
 
-const loggerLibrary = {
-    createLogger: createLoggerFunction,
-    createHttpLoggerMiddleware: createHttpLoggerMiddleware,
-    createErrorLoggerMiddleware: createErrorLoggerMiddleware,
+// Export the functions
+export {
+    createLoggerFunction,
+    createHttpLoggerMiddleware,
+    createErrorLoggerMiddleware,
+    generateTraceId,
     setContext,
     getContext,
     clearContext,
-    generateTraceId,
-    shutdownLogger
+    shutdownLogger,
 };
 
-export const createLogger = loggerLibrary.createLogger;
-export const createHttpLogger = loggerLibrary.createHttpLoggerMiddleware;
-export const createErrorLogger = loggerLibrary.createErrorLoggerMiddleware;
-export const getLoggerContext = loggerLibrary.getContext;
-export const setLoggerContext = loggerLibrary.setContext;
-export const clearLoggerContext = loggerLibrary.clearContext;
-export const generateLoggerTraceId = loggerLibrary.generateTraceId;
-export const shutdown = loggerLibrary.shutdownLogger;
-export default loggerLibrary;
+// Export default for ESM compatibility
+export default {
+    createLogger: createLoggerFunction,
+    createHttpLoggerMiddleware,
+    createErrorLoggerMiddleware,
+    generateTraceId,
+    setContext,
+    getContext,
+    clearContext,
+    shutdownLogger,
+};

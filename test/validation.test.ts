@@ -1,4 +1,10 @@
-const { sanitizeForLogging, validateLoggerContext, validateServiceName, validateLogLevel } = require('../validation.ts');
+import { describe, expect, it } from 'vitest';
+import {
+  sanitizeForLogging,
+  validateLoggerContext,
+  validateServiceName,
+  validateLogLevel,
+} from '../src/validation.js';
 
 describe('Validation functions', () => {
   describe('sanitizeForLogging', () => {
@@ -10,10 +16,11 @@ describe('Validation functions', () => {
     });
 
     it('should handle non-string inputs', () => {
-      expect(sanitizeForLogging(123)).toBe('123');
-      expect(sanitizeForLogging(null)).toBe('null');
-      expect(sanitizeForLogging(undefined)).toBe('undefined');
-      expect(sanitizeForLogging(true)).toBe('true');
+      const inputs: unknown[] = [123, null, undefined, true];
+      const expected = ['123', 'null', 'undefined', 'true'];
+      inputs.forEach((input, i) => {
+        expect(sanitizeForLogging(input as string)).toBe(expected[i]);
+      });
     });
 
     it('should return empty string for empty input', () => {
@@ -28,63 +35,48 @@ describe('Validation functions', () => {
         requestId: 'test-request-id',
         operationId: '123e4567-e89b-12d3-a456-426614174001',
         deviceId: 'test-device-id',
-        userId: 'test-user-id'
+        userId: 'test-user-id',
       };
 
-      const result = validateLoggerContext(input);
-
-      expect(result).toEqual({
-        traceId: '123e4567-e89b-12d3-a456-426614174000',
-        requestId: 'test-request-id',
-        operationId: '123e4567-e89b-12d3-a456-426614174001',
-        deviceId: 'test-device-id',
-        userId: 'test-user-id'
-      });
+      expect(validateLoggerContext(input)).toEqual(input);
     });
 
     it('should ignore invalid UUIDs', () => {
-      const input = {
+      const result = validateLoggerContext({
         traceId: 'invalid-uuid',
         requestId: 'test-request-id',
         operationId: 'another-invalid-uuid',
         deviceId: 'test-device-id',
-        userId: 'test-user-id'
-      };
-
-      const result = validateLoggerContext(input);
+        userId: 'test-user-id',
+      });
 
       expect(result).toEqual({
         requestId: 'test-request-id',
         deviceId: 'test-device-id',
-        userId: 'test-user-id'
+        userId: 'test-user-id',
       });
     });
 
     it('should sanitize context data', () => {
-      const input = {
+      const result = validateLoggerContext({
         traceId: '123e4567-e89b-12d3-a456-426614174000',
         requestId: 'test-request-id\nwith newline',
         operationId: '123e4567-e89b-12d3-a456-426614174001',
         deviceId: 'test-device-id\rwith carriage return',
-        userId: 'test-user-id\twith tab'
-      };
-
-      const result = validateLoggerContext(input);
+        userId: 'test-user-id\twith tab',
+      });
 
       expect(result).toEqual({
         traceId: '123e4567-e89b-12d3-a456-426614174000',
         requestId: 'test-request-id\\nwith newline',
         operationId: '123e4567-e89b-12d3-a456-426614174001',
         deviceId: 'test-device-id\\rwith carriage return',
-        userId: 'test-user-id\\twith tab'
+        userId: 'test-user-id\\twith tab',
       });
     });
 
     it('should handle empty context', () => {
-      const input = {};
-      const result = validateLoggerContext(input);
-
-      expect(result).toEqual({});
+      expect(validateLoggerContext({})).toEqual({});
     });
   });
 
@@ -95,38 +87,35 @@ describe('Validation functions', () => {
     });
 
     it('should use default for empty service names', () => {
-      expect(validateServiceName('')).toBe('default');
-      expect(validateServiceName(null)).toBe('default');
-      expect(validateServiceName(undefined)).toBe('default');
+      const inputs: unknown[] = ['', null, undefined];
+      for (const input of inputs) {
+        expect(validateServiceName(input as string)).toBe('default');
+      }
     });
 
     it('should truncate long service names', () => {
-      const longName = 'a'.repeat(150);
-      const result = validateServiceName(longName);
-
-      expect(result.length).toBe(100);
+      expect(validateServiceName('a'.repeat(150))).toHaveLength(100);
     });
 
     it('should sanitize service names', () => {
-      expect(validateServiceName('test-service\nwith newline')).toBe('test-service\\nwith newline');
+      expect(validateServiceName('test-service\nwith newline')).toBe(
+        'test-service\\nwith newline',
+      );
     });
   });
 
   describe('validateLogLevel', () => {
     it('should validate valid log levels', () => {
-      expect(validateLogLevel('error')).toBe('error');
-      expect(validateLogLevel('warn')).toBe('warn');
-      expect(validateLogLevel('info')).toBe('info');
-      expect(validateLogLevel('http')).toBe('http');
-      expect(validateLogLevel('verbose')).toBe('verbose');
-      expect(validateLogLevel('debug')).toBe('debug');
-      expect(validateLogLevel('silly')).toBe('silly');
+      for (const level of ['error', 'warn', 'info', 'http', 'verbose', 'debug', 'silly']) {
+        expect(validateLogLevel(level)).toBe(level);
+      }
     });
 
     it('should use default for invalid log levels', () => {
-      expect(validateLogLevel('invalid')).toBe('info');
-      expect(validateLogLevel('')).toBe('info');
-      expect(validateLogLevel(null)).toBe('info');
+      const inputs: unknown[] = ['invalid', '', null];
+      for (const input of inputs) {
+        expect(validateLogLevel(input as string)).toBe('info');
+      }
     });
 
     it('should handle case insensitive log levels', () => {
