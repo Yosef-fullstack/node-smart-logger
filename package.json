@@ -102,5 +102,13 @@
     "prepublishOnly": "npm run test && npm run build",
     "prepack": "npm run build"
   },
-  "packageManager": "pnpm@12.28.0"
+  "packageManager": "pnpm@12.28.0",
+  "files": [
+    "dist",
+    "README.md",
+    "README.ru.md",
+    "CHANGELOG.md",
+    "MIGRATION.md",
+    "LICENSE"
+  ]
 }

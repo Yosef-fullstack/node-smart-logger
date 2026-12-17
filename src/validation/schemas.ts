@@ -44,7 +44,7 @@ export const sanitizeOptionsSchema = z
   })
   .strict();
 
-export const loggerTransportSchema = z.custom<Logger['transports'][number]>(
+export const loggerTransportSchema: z.ZodType<Logger['transports'][number]> = z.custom<Logger['transports'][number]>(
   (value: unknown): boolean =>
     typeof value === 'object' &&
     value !== null &&
@@ -57,7 +57,19 @@ export const loggerTransportSchema = z.custom<Logger['transports'][number]>(
   { message: 'Expected a Winston transport with log, on, and end methods' },
 );
 
-export const loggerOptionsSchema = z
+export type LoggerOptionsShape = {
+  level?: z.infer<typeof logLevelSchema> | undefined;
+  format?: z.infer<typeof logFormatSchema> | undefined;
+  jsonFormat?: z.infer<typeof jsonFormatSchema> | undefined;
+  console?: 'stdout' | 'stderr' | false | undefined;
+  files?: boolean | undefined;
+  logDir?: string | undefined;
+  transports?: Logger['transports'][number][] | undefined;
+  rateLimit?: z.infer<typeof rateLimitConfigSchema> | false | undefined;
+  sanitize?: z.infer<typeof sanitizeOptionsSchema> | undefined;
+};
+
+export const loggerOptionsSchema: z.ZodType<LoggerOptionsShape> = z
   .object({
     level: logLevelSchema.optional(),
     format: logFormatSchema.optional(),
