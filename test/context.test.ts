@@ -1,65 +1,110 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { afterEach, describe, expect, it } from 'vitest';
-const indexModule = (await import('../src/index.js')) as unknown as {
-  generateLoggerTraceId: () => string;
-  setLoggerContext: (ctx: Record<string, unknown>) => void;
-  getLoggerContext: () => Record<string, unknown>;
-  clearLoggerContext: () => void;
-};
-const {
-  generateLoggerTraceId,
-  setLoggerContext,
-  getLoggerContext,
-  clearLoggerContext,
-} = indexModule;
+import { describe, expect, it } from 'vitest';
+import { createContextManager } from '../src/context.js';
 
-const asyncLocalStorage = new AsyncLocalStorage<Record<string, unknown>>();
+describe('ContextManager', () => {
+  it('starts empty and generates UUIDs', () => {
+    const manager = createContextManager();
+    expect(manager.getContext()).toEqual({});
+    expect(manager.generateTraceId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
 
-function runInAsyncContext<T>(context: Record<string, unknown>, fn: () => T): Promise<T> {
-  return new Promise((resolve) => {
-    asyncLocalStorage.run(context, () => {
-      resolve(fn());
+  it('merges, clears and restores scoped context', () => {
+    const manager = createContextManager();
+    manager.runWithContext({ userId: 'outer' }, () => {
+      manager.setContext({ requestId: 'request' });
+      expect(manager.getContext()).toEqual({ userId: 'outer', requestId: 'request' });
+      manager.runWithContext({ userId: 'inner' }, () => {
+        expect(manager.getContext().userId).toBe('inner');
+        manager.clearContext();
+        expect(manager.getContext()).toEqual({});
+      });
+      expect(manager.getContext().userId).toBe('outer');
     });
-  });
-}
-
-// TODO(task-3): suite targets legacy index.ts API; rewrite against new core exports.
-describe.skip('Context functions', () => {
-  afterEach(() => {
-    clearLoggerContext();
+    expect(manager.getContext()).toEqual({});
   });
 
-  it('generateLoggerTraceId should return a valid UUID', () => {
-    const traceId = generateLoggerTraceId();
-    expect(typeof traceId).toBe('string');
-    expect(traceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  });
-
-  it('setLoggerContext should add context data', async () => {
-    await runInAsyncContext({}, () => {
-      setLoggerContext({ userId: '123' });
-      expect(getLoggerContext()).toHaveProperty('userId', '123');
+  it('isolates instances', () => {
+    const first = createContextManager();
+    const second = createContextManager();
+    first.runWithContext({ userId: 'first' }, () => {
+      expect(second.getContext()).toEqual({});
     });
   });
 
-  it('setLoggerContext should merge with existing context', async () => {
-    await runInAsyncContext({}, () => {
-      setLoggerContext({ userId: '123' });
-      setLoggerContext({ requestId: 'abc' });
-      expect(getLoggerContext()).toEqual({ userId: '123', requestId: 'abc' });
+  it('returns a detached top-level context snapshot', () => {
+    const manager = createContextManager();
+    manager.runWithContext({ userId: 'original' }, () => {
+      manager.getContext().userId = 'changed';
+      expect(manager.getContext().userId).toBe('original');
     });
   });
 
-  it('getLoggerContext should return empty object if no context set', async () => {
-    await runInAsyncContext({}, () => {
-      expect(getLoggerContext()).toEqual({});
+  it.each([false, 0, '', null, undefined])('preserves callback result %s', (value) => {
+    const manager = createContextManager();
+    expect(manager.withOperationContext({}, () => value)).toBe(value);
+    expect(manager.getContext()).toEqual({});
+  });
+
+  it('creates distinct nested operation IDs and honors explicit IDs', () => {
+    const manager = createContextManager();
+    manager.withOperationContext({ operationId: 'outer' }, () => {
+      manager.withOperationContext({}, () => {
+        expect(manager.getContext().operationId).not.toBe('outer');
+      });
+      expect(manager.getContext().operationId).toBe('outer');
+    });
+    manager.runWithContext({}, () => {
+      expect(manager.withOperationContext({ operationId: 'explicit' })).toBe('explicit');
+      expect(manager.getContext().operationId).toBe('explicit');
     });
   });
 
-  it('clearLoggerContext should remove all context data', async () => {
-    await runInAsyncContext({ userId: '123' }, () => {
-      clearLoggerContext();
-      expect(getLoggerContext()).toEqual({});
+  it('restores context after synchronous exceptions', () => {
+    const manager = createContextManager();
+    expect(() => manager.withOperationContext({}, () => {
+      throw new Error('failure');
+    })).toThrow('failure');
+    expect(manager.getContext()).toEqual({});
+  });
+
+  it('isolates overlapping async branches', async () => {
+    const manager = createContextManager();
+    let release: () => void = () => {};
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const first = manager.runWithContext({ requestId: 'first' }, async () => {
+      await barrier;
+      expect(manager.getContext().requestId).toBe('first');
+      return 1;
+    });
+    const second = manager.runWithContext({ requestId: 'second' }, async () => {
+      await Promise.resolve();
+      expect(manager.getContext().requestId).toBe('second');
+      release();
+      return 2;
+    });
+    expect(await Promise.all([first, second])).toEqual([1, 2]);
+    expect(manager.getContext()).toEqual({});
+  });
+
+  it('preserves async results and restores context after rejection', async () => {
+    const manager = createContextManager();
+    expect(await manager.withOperationContext({}, async () => {
+      await Promise.resolve();
+      expect(manager.getContext().operationId).toBeDefined();
+      return null;
+    })).toBeNull();
+    await expect(manager.withOperationContext({}, async () => {
+      await Promise.resolve();
+      throw new Error('async failure');
+    })).rejects.toThrow('async failure');
+    expect(manager.getContext()).toEqual({});
+  });
+
+  it('rejects invalid context without changing the active scope', () => {
+    const manager = createContextManager();
+    manager.runWithContext({ userId: 'valid' }, () => {
+      expect(() => { manager.setContext({ requestId: '' }); }).toThrow();
+      expect(manager.getContext()).toEqual({ userId: 'valid' });
     });
   });
 });

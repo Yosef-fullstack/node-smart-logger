@@ -1,16 +1,6 @@
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-const mockDir = (name: string): string =>
-  fileURLToPath(new URL(`./test/mocks/${name}.ts`, import.meta.url));
-
 export default defineConfig({
-  resolve: {
-    alias: {
-      uuid: mockDir('uuid'),
-      morgan: mockDir('morgan'),
-    },
-  },
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],

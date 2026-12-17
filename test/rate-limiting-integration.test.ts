@@ -1,61 +1,51 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkRateLimit } from '../src/rate-limiting.js';
+import { Writable } from 'node:stream';
+import winston from 'winston';
+import { describe, expect, it } from 'vitest';
+import { createLogger } from '../src/index.js';
 
-vi.mock('../src/rate-limiting.js', () => ({
-  checkRateLimit: vi.fn(),
-  getRateLimitMetrics: vi.fn(() => ({ totalRequests: 0, droppedRequests: 0, sampledRequests: 0 })),
-  resetRateLimit: vi.fn(),
-}));
-
-const mockCheckRateLimit = vi.mocked(checkRateLimit);
-
-describe('Rate Limiting Integration with Logger', () => {
-  let logger: {
-    info: (...args: unknown[]) => void;
-    error: (...args: unknown[]) => void;
-    warn: (...args: unknown[]) => void;
-    debug: (...args: unknown[]) => void;
-    http: (...args: unknown[]) => void;
-  };
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    mockCheckRateLimit.mockReturnValue({ allowed: true, sampled: false });
-
-    const indexModule = (await import('../src/index.js')) as unknown as {
-      createLoggerFunction: (service: string, logDir: string | null, options: unknown) => typeof logger;
-    };
-    const { createLoggerFunction } = indexModule;
-
-    logger = createLoggerFunction('test-service', null, {
-      consoleEnabled: false,
-      fileEnabled: false,
-    });
-
-    vi.spyOn(logger, 'info').mockImplementation(() => {});
-    vi.spyOn(logger, 'error').mockImplementation(() => {});
-    vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    vi.spyOn(logger, 'debug').mockImplementation(() => {});
-    vi.spyOn(logger, 'http').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('should allow logging when within rate limit', () => {
-    mockCheckRateLimit.mockReturnValue({ allowed: true, sampled: false });
-
-    logger.info('Test message');
-
-    expect(logger.info).toHaveBeenCalledWith('Test message');
-  });
-
-  it('should handle sampled logs with [SAMPLED] prefix', () => {
-    mockCheckRateLimit.mockReturnValue({ allowed: true, sampled: true });
-
-    logger.info('Sampled message');
-
-    expect(logger.info).toHaveBeenCalledWith('Sampled message');
-  });
+describe('Rate limiting integration', () => {
+  it.each(['info', 'log', 'object'] as const)(
+    'isolates logger limits and resets when using %s calls',
+    async (method) => {
+      const messages: string[] = [];
+      const stream = new Writable({
+        write(chunk: Buffer, _encoding, callback): void {
+          messages.push(chunk.toString());
+          callback();
+        },
+      });
+      const loggers = ['first', 'second'].map((service) => createLogger(service, {
+        console: false,
+        transports: [new winston.transports.Stream({ stream })],
+        rateLimit: { globalLimit: 1 },
+      }));
+      const [first, second] = loggers;
+      if (first === undefined || second === undefined) throw new Error('Missing test logger');
+      const emit = (logger: typeof first, message: string): void => {
+        if (method === 'info') logger.info(message);
+        else if (method === 'log') logger.log('info', message);
+        else logger.log({ level: 'info', message });
+      };
+      try {
+        emit(first, 'first-accepted');
+        emit(first, 'first-dropped');
+        emit(second, 'second-accepted');
+        expect(first.getRateLimitMetrics()).toMatchObject({ totalLogs: 2, droppedLogs: 1 });
+        expect(second.getRateLimitMetrics()).toMatchObject({ totalLogs: 1, droppedLogs: 0 });
+        first.resetRateLimit();
+        emit(first, 'first-after-reset');
+        emit(second, 'second-dropped');
+        expect(first.getRateLimitMetrics()).toMatchObject({ totalLogs: 1, droppedLogs: 0 });
+        expect(second.getRateLimitMetrics()).toMatchObject({ totalLogs: 2, droppedLogs: 1 });
+      } finally {
+        await Promise.all(loggers.map((logger) => logger.shutdown()));
+      }
+      expect(messages).toHaveLength(3);
+      const output = messages.join('');
+      for (const accepted of ['first-accepted', 'second-accepted', 'first-after-reset']) {
+        expect(output).toContain(accepted);
+      }
+      expect(output).not.toContain('dropped');
+    },
+  );
 });

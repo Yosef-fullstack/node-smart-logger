@@ -45,3 +45,6 @@ coverage/
 *.tgz
 
 /custom_docs/
+
+# Internal architecture decision records (not published)
+/decision/

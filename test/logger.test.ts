@@ -1,386 +1,136 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('winston-cloudwatch', () => ({
-  default: function CloudWatchTransport(this: Record<string, unknown>) {
-    this.name = 'CloudWatch';
-    this.close = vi.fn();
-  },
-}));
-
-vi.mock('path', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('path')>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      isAbsolute: vi.fn((p: string) => typeof p === 'string' && p.startsWith('/')),
-      resolve: vi.fn((cwd: string, dir: string) => `${cwd}/${dir}`),
-      join: vi.fn((dir: string, file: string) => `${dir}/${file}`),
-    },
-    isAbsolute: vi.fn((p: string) => typeof p === 'string' && p.startsWith('/')),
-    resolve: vi.fn((cwd: string, dir: string) => `${cwd}/${dir}`),
-    join: vi.fn((dir: string, file: string) => `${dir}/${file}`),
-  };
-});
-
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      existsSync: vi.fn().mockReturnValue(true),
-      mkdirSync: vi.fn(),
-    },
-    existsSync: vi.fn().mockReturnValue(true),
-    mkdirSync: vi.fn(),
-  };
-});
-
-vi.mock('winston', () => {
-  const createLoggerMock = vi.fn(() => ({
-    info: vi.fn(),
-    error: vi.fn(),
-    warn: vi.fn(),
-    debug: vi.fn(),
-    http: vi.fn(),
-    log: vi.fn(),
-    setContext: vi.fn(),
-    getContext: vi.fn(),
-    clearContext: vi.fn(),
-    generateTraceId: vi.fn(),
-    withOperationContext: vi.fn(),
-    shutdown: vi.fn(),
-    transports: [
-      { name: 'console', close: vi.fn() },
-      { name: 'file', close: vi.fn() },
-    ],
-  }));
-
-  const formatFunction = vi.fn(() => vi.fn((info: unknown) => info)) as ReturnType<typeof vi.fn> & Record<string, unknown>;
-  formatFunction.combine = vi.fn(() => vi.fn());
-  formatFunction.timestamp = vi.fn(() => vi.fn());
-  formatFunction.colorize = vi.fn(() => vi.fn());
-  formatFunction.printf = vi.fn(() => vi.fn());
-  formatFunction.json = vi.fn(() => vi.fn());
-  formatFunction.errors = vi.fn(() => vi.fn());
-  formatFunction.simple = vi.fn(() => vi.fn());
-  formatFunction.splat = vi.fn(() => vi.fn());
-
-  return {
-    default: {
-      createLogger: createLoggerMock,
-      format: formatFunction,
-      transports: {
-        Console: vi.fn(),
-        File: vi.fn(),
-        CloudWatch: vi.fn(),
-      },
-      addColors: vi.fn(),
-    },
-    createLogger: createLoggerMock,
-    format: formatFunction,
-    transports: {
-      Console: vi.fn(),
-      File: vi.fn(),
-      CloudWatch: vi.fn(),
-    },
-    addColors: vi.fn(),
-  };
-});
-
+import { Writable } from 'node:stream';
 import winston from 'winston';
-const indexModule = (await import('../src/index.js')) as unknown as {
-  createLogger: (service?: string, logDir?: string, options?: unknown) => Record<string, unknown>;
-};
-const createLogger = indexModule.createLogger;
+import { afterEach, describe, expect, it } from 'vitest';
+import { createLogger } from '../src/index.js';
+import type { ExtendedLogger, LoggerOptions } from '../src/types.js';
 
-const testAsyncLocalStorage = new AsyncLocalStorage<Record<string, unknown>>();
+const active: ExtendedLogger[] = [];
 
-const runInContext = <T>(context: Record<string, unknown>, callback: () => T): Promise<T> => {
-  return new Promise((resolve, reject) => {
-    testAsyncLocalStorage.run(context, async () => {
-      try {
-        resolve(await callback());
-      } catch (error) {
-        reject(error as Error);
-      }
-    });
+function capture(options: LoggerOptions = {}): { logger: ExtendedLogger; lines: string[] } {
+  const lines: string[] = [];
+  const stream = new Writable({
+    write(chunk: Buffer, _encoding, callback): void {
+      lines.push(chunk.toString().trimEnd());
+      callback();
+    },
   });
-};
-
-const createHttpLoggerMiddleware = vi.fn((logger: unknown, _options?: unknown) => {
-  return vi.fn((req: { headers: Record<string, string> }, res: { setHeader: (k: string, v: string) => void }, next: () => void) => {
-    if (req.headers['x-trace-id']) {
-      res.setHeader('X-Trace-ID', req.headers['x-trace-id'].replace(/\n/g, '\\n'));
-    }
-    if (req.headers['x-request-id']) {
-      res.setHeader('X-Request-ID', req.headers['x-request-id'].replace(/\r/g, '\\r'));
-    }
-    next();
+  const logger = createLogger('test-service', {
+    console: false,
+    transports: [new winston.transports.Stream({ stream })],
+    ...options,
   });
+  active.push(logger);
+  return { logger, lines };
+}
+
+function parse(line: string | undefined): Record<string, unknown> {
+  if (line === undefined) throw new Error('Expected captured output');
+  return JSON.parse(line) as Record<string, unknown>;
+}
+
+afterEach(async () => {
+  await Promise.all(active.splice(0).map((logger) => logger.shutdown()));
 });
 
-const createErrorLoggerMiddleware = vi.fn((_logger: unknown) => {
-  return vi.fn((err: Error, _req: unknown, _res: unknown, next: (e: Error) => void) => {
-    next(err);
-  });
-});
-
-// TODO(task-3): suite targets legacy index.ts API; rewrite against new core exports.
-describe.skip('Logger Module', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    process.env.LOG_LEVEL = '';
-    process.env.LOG_FORMAT = '';
-  });
-
-  describe('Service Name', () => {
-    it('should use default service name when not provided', () => {
-      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      const logger = createLogger();
-      expect(logger).toBeDefined();
-      expect(consoleWarnSpy).toHaveBeenCalledWith('Logger service name not provided, using "default".');
-
-      consoleWarnSpy.mockRestore();
-    });
-
-    it('should use provided service name', () => {
-      const logger = createLogger('test-service');
-      expect(logger).toBeDefined();
-      expect(winston.createLogger).toHaveBeenCalled();
-    });
-
-    it('should sanitize service name', () => {
-      const logger = createLogger('test-service\nwith newline');
-      expect(logger).toBeDefined();
-      expect(winston.createLogger).toHaveBeenCalled();
+describe('createLogger', () => {
+  it('emits structured JSON with service and timestamp', async () => {
+    const { logger, lines } = capture();
+    logger.info('hello', { count: 2 });
+    await logger.shutdown();
+    expect(parse(lines[0])).toMatchObject({
+      level: 'info', message: 'hello', service: 'test-service', count: 2,
+      timestamp: expect.any(String),
     });
   });
 
-  describe('Context Management', () => {
-    it('should set and get context correctly', () => {
-      const logger = createLogger('test-service');
-
-      const setContext = logger.setContext as (ctx: unknown) => void;
-      setContext({ traceId: 'test-trace', requestId: 'test-request' });
-      (logger.getContext as () => unknown)();
-
-      expect(typeof logger.setContext).toBe('function');
-      expect(typeof logger.getContext).toBe('function');
-    });
-
-    it('should clear context correctly', () => {
-      const logger = createLogger('test-service');
-
-      (logger.setContext as (ctx: unknown) => void)({ traceId: 'test-trace' });
-      (logger.clearContext as () => void)();
-
-      expect(typeof logger.clearContext).toBe('function');
-    });
-
-    it('should preserve and restore context when using withOperationContext with callback', async () => {
-      const logger = createLogger('test-service');
-
-      const withOperationContext = logger.withOperationContext as (ctx?: unknown, cb?: () => unknown) => unknown;
-      const result = withOperationContext({ requestId: 'operation-request' }, () => 'callback-executed');
-
-      expect(typeof logger.withOperationContext).toBe('function');
-      expect(result).toBeDefined();
-    });
-
-    it('should return operationId when using withOperationContext without callback', () => {
-      const logger = createLogger('test-service');
-
-      const withOperationContext = logger.withOperationContext as (ctx?: unknown) => unknown;
-      const result = withOperationContext({ traceId: 'operation-trace' });
-
-      expect(result).toBeDefined();
-    });
-
-    it('should validate and sanitize context data', () => {
-      const logger = createLogger('test-service');
-
-      (logger.setContext as (ctx: unknown) => void)({
-        traceId: 'trace\nwith\nnewlines',
-        requestId: 'request\rwith\rcarriage\rreturns',
-      });
-      (logger.getContext as () => unknown)();
-
-      expect(typeof logger.setContext).toBe('function');
-      expect(typeof logger.getContext).toBe('function');
-    });
+  it('redacts nested metadata and preserves source objects', async () => {
+    const { logger, lines } = capture();
+    const metadata = { nested: { password: 'private-password' } };
+    logger.info('hello', metadata);
+    await logger.shutdown();
+    expect(parse(lines[0]).nested).toEqual({ password: '[REDACTED]' });
+    expect(lines.join('')).not.toContain('private-password');
+    expect(metadata.nested.password).toBe('private-password');
   });
 
-  describe('Log Formatting', () => {
-    it('should format logs correctly with context', async () => {
-      await runInContext({ traceId: 't' }, () => {
-        const logger = createLogger('test-service');
-        (logger.info as (msg: string) => void)('Test message');
-        expect(logger.info).toHaveBeenCalledWith('Test message');
-      });
+  it('enriches scoped logs without leaking context to subsequent messages', async () => {
+    const { logger, lines } = capture();
+    await logger.withOperationContext({ requestId: 'request' }, async () => {
+      await Promise.resolve();
+      logger.info('scoped');
     });
-
-    it('should sanitize log messages to prevent injection', () => {
-      const logger = createLogger('test-service');
-      const maliciousMessage = 'Test message\nwith newline\rand tabs\tand nulls\0';
-
-      (logger.info as (msg: string) => void)(maliciousMessage);
-      expect(logger.info).toHaveBeenCalledWith(maliciousMessage);
-    });
+    logger.info('outside');
+    await logger.shutdown();
+    expect(parse(lines[0])).toMatchObject({ requestId: 'request', operationId: expect.any(String) });
+    expect(parse(lines[1])).not.toHaveProperty('requestId');
+    expect(parse(lines[1])).not.toHaveProperty('operationId');
   });
 
-  describe('HTTP Logger Middleware', () => {
-    it('should create middleware function', () => {
-      const logger = createLogger('test-service');
-      const middleware = createHttpLoggerMiddleware(logger);
-
-      expect(typeof middleware).toBe('function');
-      expect(createHttpLoggerMiddleware).toHaveBeenCalledWith(logger);
+  it('maps GCP severity, stack and trace fields', async () => {
+    const { logger, lines } = capture({ jsonFormat: 'gcp' });
+    logger.withOperationContext({ traceId: 'projects/demo/traces/0123456789abcdef0123456789abcdef' }, () => {
+      logger.error(new Error('failure'));
     });
-
-    it('should sanitize headers to prevent injection', () => {
-      const logger = createLogger('test-service');
-      const middleware = createHttpLoggerMiddleware(logger);
-
-      const req = {
-        headers: {
-          'x-trace-id': 'trace\nwith newline',
-          'x-request-id': 'request\rwith carriage return',
-        },
-      };
-      const res = { setHeader: vi.fn(), on: vi.fn() };
-      const next = vi.fn();
-
-      middleware(req, res, next);
-
-      expect(res.setHeader).toHaveBeenCalledWith('X-Trace-ID', 'trace\\nwith newline');
-      expect(res.setHeader).toHaveBeenCalledWith('X-Request-ID', 'request\\rwith carriage return');
-    });
+    await logger.shutdown();
+    const record = parse(lines[0]);
+    expect(record).toMatchObject({ severity: 'ERROR', message: 'failure', stack_trace: expect.any(String) });
+    expect(record['logging.googleapis.com/trace']).toBe('projects/demo/traces/0123456789abcdef0123456789abcdef');
+    expect(record).not.toHaveProperty('level');
+    expect(record).not.toHaveProperty('stack');
+    expect(record).not.toHaveProperty('traceId');
   });
 
-  describe('Error Logger Middleware', () => {
-    it('should create error middleware function', () => {
-      const logger = createLogger('test-service');
-      const middleware = createErrorLoggerMiddleware(logger);
-
-      expect(typeof middleware).toBe('function');
-      expect(createErrorLoggerMiddleware).toHaveBeenCalledWith(logger);
-    });
+  it('formats text and escapes injected newlines', async () => {
+    const { logger, lines } = capture({ format: 'text' });
+    logger.info('hello\nworld');
+    await logger.shutdown();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('info hello\\u000aworld');
   });
 
-  describe('Rate Limiting', () => {
-    it('should pass log calls through', () => {
-      const logger = createLogger('test-service');
-      let callCount = 0;
-      (logger.info as ReturnType<typeof vi.fn>).mockImplementation(() => {
-        callCount++;
-      });
-
-      for (let i = 0; i < 2000; i++) {
-        (logger.info as (msg: string) => void)(`Test message ${i}`);
-      }
-
-      expect(callCount).toBe(2000);
-    });
+  it('filters messages by configured level', async () => {
+    const { logger, lines } = capture({ level: 'warn' });
+    logger.info('hidden');
+    logger.error('visible');
+    await logger.shutdown();
+    expect(lines).toHaveLength(1);
+    expect(parse(lines[0]).message).toBe('visible');
   });
 
-  describe('Graceful Shutdown', () => {
-    it('should close transports on shutdown', async () => {
-      const logger = createLogger('test-service');
-
-      (logger.shutdown as ReturnType<typeof vi.fn>).mockImplementation(async () => {
-        for (const transport of logger.transports as { close?: () => void }[]) {
-          transport.close?.();
-        }
-      });
-
-      await (logger.shutdown as () => Promise<void>)();
-
-      const transports = logger.transports as { close: ReturnType<typeof vi.fn> }[];
-      expect(transports[0]!.close).toHaveBeenCalledTimes(1);
-      expect(transports[1]!.close).toHaveBeenCalledTimes(1);
-    });
+  it('applies rate limiting without replacing logging methods', async () => {
+    const { logger, lines } = capture({ rateLimit: { globalLimit: 1 } });
+    logger.info('accepted');
+    logger.info('dropped');
+    await logger.shutdown();
+    expect(lines).toHaveLength(1);
+    expect(logger.getRateLimitMetrics()).toMatchObject({ totalLogs: 2, droppedLogs: 1 });
   });
 
-  describe('Custom Log Directory Handling', () => {
-    it('should handle absolute custom log directory', async () => {
-      const fs = await import('fs');
-      const path = await import('path');
-
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(path.isAbsolute).mockImplementation((dir: string) => dir === '/custom/logs');
-
-      createLogger('test-service', '/custom/logs');
-
-      expect(fs.mkdirSync).toHaveBeenCalledWith('/custom/logs/test-service', { recursive: true });
-    });
-
-    it('should handle relative custom log directory', async () => {
-      const fs = await import('fs');
-      const path = await import('path');
-
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-      const cwd = process.cwd();
-      vi.mocked(path.isAbsolute).mockImplementation((dir: string) => dir !== 'custom/logs');
-      vi.mocked(path.resolve).mockImplementation(() => `${cwd}/custom/logs`);
-      vi.mocked(path.join).mockImplementation((...args: string[]) => args.join('/'));
-
-      createLogger('test-service', 'custom/logs');
-
-      expect(path.resolve).toHaveBeenCalledWith(cwd, 'custom/logs');
-      expect(fs.mkdirSync).toHaveBeenCalledWith(`${cwd}/custom/logs/test-service`, { recursive: true });
-    });
-
-    it('should handle error when creating log directory', async () => {
-      const fs = await import('fs');
-      const path = await import('path');
-
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(fs.mkdirSync).mockImplementationOnce(() => {
-        throw new Error('Permission denied');
-      });
-      vi.mocked(path.isAbsolute).mockImplementation((dir: string) => dir === '/custom/logs');
-
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      createLogger('test-service', '/custom/logs');
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to create log directory'), expect.any(Error));
-
-      consoleErrorSpy.mockRestore();
-    });
+  it('marks sampled overflow', async () => {
+    const { logger, lines } = capture({ rateLimit: { globalLimit: 1, samplingRates: { info: 1 } } });
+    logger.info('normal');
+    logger.info('sampled');
+    await logger.shutdown();
+    expect(parse(lines[1])).toMatchObject({ message: 'sampled', sampled: true });
   });
 
-  describe('Text Format Logging', () => {
-    it('should format logs with stack trace', () => {
-      process.env.LOG_FORMAT = 'text';
-
-      const logger = createLogger('test-service');
-      const error = new Error('Test error');
-      error.stack = 'Error: Test error\n    at Test.function (test.js:1:1)';
-
-      (logger.error as (e: Error) => void)(error);
-      expect(logger.error).toHaveBeenCalledWith(error);
-    });
+  it('can disable rate limiting', async () => {
+    const { logger, lines } = capture({ rateLimit: false });
+    for (let index = 0; index < 1001; index++) logger.info('message');
+    await logger.shutdown();
+    expect(lines).toHaveLength(1001);
   });
 
-  describe('CloudWatch Transport', () => {
-    it('should initialize CloudWatch transport when enabled', () => {
-      process.env.AWS_CLOUDWATCH_ENABLED = 'true';
-      process.env.AWS_CLOUDWATCH_GROUP = 'test-group';
-      process.env.AWS_CLOUDWATCH_STREAM = 'test-stream';
-      process.env.AWS_REGION = 'us-west-2';
+  it('returns the same shutdown Promise', async () => {
+    const { logger } = capture();
+    const first = logger.shutdown();
+    expect(logger.shutdown()).toBe(first);
+    expect(await first).toEqual({ timedOut: false, errors: [] });
+  });
 
-      const logger = createLogger('test-service');
-      expect(logger).toBeDefined();
-
-      delete process.env.AWS_CLOUDWATCH_ENABLED;
-      delete process.env.AWS_CLOUDWATCH_GROUP;
-      delete process.env.AWS_CLOUDWATCH_STREAM;
-      delete process.env.AWS_REGION;
-    });
+  it('rejects missing outputs and incompatible format options', () => {
+    expect(() => createLogger('service', { console: false })).toThrow('At least one');
+    expect(() => createLogger('service', { format: 'text', jsonFormat: 'gcp' })).toThrow();
+    expect(() => createLogger('')).toThrow();
   });
 });

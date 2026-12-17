@@ -1,183 +1,180 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Writable } from 'node:stream';
+import express from 'express';
+import Fastify, { type FastifyInstance } from 'fastify';
+import Koa from 'koa';
+import winston from 'winston';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createLogger } from '../src/index.js';
+import { expressErrorLogger, expressRequestLogger } from '../src/middleware/express.js';
+import { fastifyLogger } from '../src/middleware/fastify.js';
+import { koaRequestLogger } from '../src/middleware/koa.js';
+import type { ExtendedLogger } from '../src/types.js';
 
-vi.mock('winston-cloudwatch', () => ({
-  default: function CloudWatchTransport(this: Record<string, unknown>) {
-    this.name = 'CloudWatch';
-  },
-}));
+const resources: { close: () => Promise<unknown> }[] = [];
 
-vi.mock('winston', () => {
-  const formatFunction = vi.fn() as ReturnType<typeof vi.fn> & Record<string, unknown>;
-  formatFunction.combine = vi.fn(() => vi.fn());
-  formatFunction.timestamp = vi.fn(() => vi.fn());
-  formatFunction.colorize = vi.fn(() => vi.fn());
-  formatFunction.printf = vi.fn(() => vi.fn());
-  formatFunction.json = vi.fn(() => vi.fn());
-  formatFunction.errors = vi.fn(() => vi.fn());
-  formatFunction.splat = vi.fn(() => vi.fn());
-
-  const winstonMock = {
-    createLogger: vi.fn(() => ({
-      info: vi.fn(),
-      error: vi.fn(),
-      warn: vi.fn(),
-      debug: vi.fn(),
-      http: vi.fn(),
-      log: vi.fn(),
-      getContext: vi.fn().mockReturnValue({}),
-      setContext: vi.fn(),
-      clearContext: vi.fn(),
-      generateTraceId: vi.fn().mockReturnValue('mock-trace-id'),
-    })),
-    format: formatFunction,
-    transports: {
-      Console: vi.fn(),
-      File: vi.fn(),
+function captureLogger(): { logger: ExtendedLogger; lines: string[] } {
+  const lines: string[] = [];
+  const stream = new Writable({
+    write(chunk: Buffer, _encoding, callback): void {
+      lines.push(chunk.toString().trimEnd());
+      callback();
     },
-    addColors: vi.fn(),
-  };
-
-  return { default: winstonMock, ...winstonMock };
-});
-
-const indexModule = (await import('../src/index.js')) as unknown as {
-  createHttpLogger: (logger: unknown, options?: unknown) => (req: unknown, res: unknown, next: () => void) => void;
-  createErrorLogger: (logger: unknown) => (err: Error, req: unknown, res: unknown, next: (e?: Error) => void) => void;
-};
-const { createHttpLogger, createErrorLogger } = indexModule;
-
-interface MockLogger {
-  info: ReturnType<typeof vi.fn>;
-  error: ReturnType<typeof vi.fn>;
-  warn: ReturnType<typeof vi.fn>;
-  debug: ReturnType<typeof vi.fn>;
-  http: ReturnType<typeof vi.fn>;
-  setContext: ReturnType<typeof vi.fn>;
-  clearContext: ReturnType<typeof vi.fn>;
-  getContext: ReturnType<typeof vi.fn>;
-  generateTraceId: ReturnType<typeof vi.fn>;
+  });
+  const logger = createLogger('adapter-test', {
+    level: 'http',
+    console: false,
+    transports: [new winston.transports.Stream({ stream })],
+  });
+  resources.push({ close: (): Promise<unknown> => logger.shutdown() });
+  return { logger, lines };
 }
 
-const makeLogger = (): MockLogger => ({
-  info: vi.fn(),
-  error: vi.fn(),
-  warn: vi.fn(),
-  debug: vi.fn(),
-  http: vi.fn(),
-  setContext: vi.fn(),
-  clearContext: vi.fn(),
-  getContext: vi.fn().mockReturnValue({}),
-  generateTraceId: vi.fn().mockReturnValue('mock-trace-id'),
+async function listen(server: Server): Promise<number> {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  resources.push({
+    close: (): Promise<unknown> => new Promise((resolve) => {
+      server.close(() => { resolve(undefined); });
+    }),
+  });
+  return (server.address() as AddressInfo).port;
+}
+
+afterEach(async () => {
+  while (resources.length > 0) {
+    const resource = resources.pop();
+    if (resource !== undefined) await resource.close();
+  }
 });
 
-// TODO(task-4): suite targets legacy createHttpLogger/createErrorLogger; rewrite against ./middleware/* adapters.
-describe.skip('HTTP Logger Middleware', () => {
-  let logger: MockLogger;
-  let mockRequest: Record<string, unknown>;
-  let mockResponse: { statusCode: number; setHeader: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn> };
-  let nextFunction: ReturnType<typeof vi.fn>;
+async function waitForLines(lines: string[], count: number): Promise<void> {
+  for (let attempt = 0; attempt < 50 && lines.length < count; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    logger = makeLogger();
+describe('Express adapter', () => {
+  it('sets trace headers, scopes context and logs the response', async () => {
+    const { logger, lines } = captureLogger();
+    const app = express();
+    app.use(expressRequestLogger(logger));
+    app.get('/ok', (_req, res) => {
+      res.json({ context: logger.getContext() });
+    });
+    const port = await listen(createServer(app));
 
-    mockRequest = {
-      method: 'GET',
-      url: '/test',
-      originalUrl: '/test',
-      headers: {},
-      ip: '127.0.0.1',
-      body: {},
-      params: {},
-      query: {},
-    };
+    const response = await fetch(`http://127.0.0.1:${port}/ok`, {
+      headers: { 'x-trace-id': 'trace-express', 'x-request-id': 'req-express' },
+    });
+    const body = await response.json() as { context: Record<string, unknown> };
 
-    mockResponse = {
-      statusCode: 200,
-      setHeader: vi.fn(),
-      on: vi.fn().mockImplementation((event: string, callback: () => void) => {
-        if (event === 'finish') {
-          callback();
-        }
-        return mockResponse;
-      }),
-    };
-
-    nextFunction = vi.fn();
+    expect(response.headers.get('x-trace-id')).toBe('trace-express');
+    expect(response.headers.get('x-request-id')).toBe('req-express');
+    expect(body.context).toMatchObject({ traceId: 'trace-express', requestId: 'req-express' });
+    await waitForLines(lines, 1);
+    const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(record).toMatchObject({ level: 'http', service: 'adapter-test' });
+    expect(record.request).toMatchObject({ method: 'GET', url: '/ok', statusCode: 200 });
+    expect(logger.getContext()).toEqual({});
   });
 
-  it('should create middleware correctly', () => {
-    const middleware = createHttpLogger(logger);
-    expect(middleware).toBeDefined();
-    expect(typeof middleware).toBe('function');
+  it('logs errors through expressErrorLogger', async () => {
+    const { logger, lines } = captureLogger();
+    const app = express();
+    app.use(expressRequestLogger(logger));
+    app.get('/fail', () => {
+      throw new Error('express failure');
+    });
+    app.use(expressErrorLogger(logger));
+    const port = await listen(createServer(app));
+
+    const response = await fetch(`http://127.0.0.1:${port}/fail`);
+    expect(response.status).toBe(500);
+    await waitForLines(lines, 1);
+    const errorRecord = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((record) => record.level === 'error');
+    expect(errorRecord?.error).toMatchObject({ name: 'Error', message: 'express failure' });
   });
 
-  it('should skip logging when skipLogging is true', () => {
-    const middleware = createHttpLogger(logger, { skipLogging: true });
-    middleware(mockRequest, mockResponse, nextFunction);
+  it('honors minStatusToLog', async () => {
+    const { logger, lines } = captureLogger();
+    const app = express();
+    app.use(expressRequestLogger(logger, { minStatusToLog: 400 }));
+    app.get('/ok', (_req, res) => { res.sendStatus(200); });
+    const port = await listen(createServer(app));
 
-    expect(nextFunction).toHaveBeenCalled();
-  });
-
-  it('should add trace headers to response', () => {
-    const middleware = createHttpLogger(logger);
-    middleware(mockRequest, mockResponse, nextFunction);
-
-    expect(mockResponse.setHeader).toHaveBeenCalledTimes(2);
-    expect(mockResponse.setHeader).toHaveBeenCalledWith('X-Trace-ID', expect.any(String));
-    expect(mockResponse.setHeader).toHaveBeenCalledWith('X-Request-ID', expect.any(String));
-  });
-
-  it('should use existing trace ID if present in request', () => {
-    const traceId = '12345678-1234-1234-1234-123456789012';
-    (mockRequest.headers as Record<string, string>)['x-trace-id'] = traceId;
-
-    const middleware = createHttpLogger(logger);
-    middleware(mockRequest, mockResponse, nextFunction);
-
-    expect(mockResponse.setHeader).toHaveBeenCalledWith('X-Trace-ID', traceId);
-  });
-
-  it('should clear context when response is finished', () => {
-    const middleware = createHttpLogger(logger);
-    middleware(mockRequest, mockResponse, nextFunction);
-
-    expect(mockResponse.on).toHaveBeenCalledWith('finish', expect.any(Function));
-  });
-
-  it('should handle logOnlyAuthErrors option', () => {
-    const middleware = createHttpLogger(logger, { logOnlyAuthErrors: true });
-    expect(middleware).toBeInstanceOf(Function);
+    const response = await fetch(`http://127.0.0.1:${port}/ok`);
+    expect(response.status).toBe(200);
+    await waitForLines(lines, 1);
+    expect(lines).toHaveLength(0);
   });
 });
 
-describe.skip('Error Logger Middleware', () => {
-  let logger: MockLogger;
-  let mockRequest: Record<string, unknown>;
-  let mockResponse: { statusCode: number };
-  let nextFunction: ReturnType<typeof vi.fn>;
+describe('Fastify adapter', () => {
+  async function start(logger: ExtendedLogger, options = {}): Promise<{ port: number; app: FastifyInstance }> {
+    const app = Fastify();
+    const hooks = fastifyLogger(logger, options);
+    app.addHook('onRequest', hooks.onRequest);
+    app.addHook('onResponse', hooks.onResponse);
+    app.addHook('onError', hooks.onError);
+    app.get('/ok', () => ({ context: logger.getContext() }));
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    resources.push({ close: (): Promise<unknown> => app.close() });
+    const address = app.server.address() as AddressInfo;
+    return { port: address.port, app };
+  }
 
-  beforeEach(() => {
-    logger = makeLogger();
-    mockRequest = { headers: {}, method: 'GET', url: '/test', ip: '127.0.0.1' };
-    mockResponse = { statusCode: 200 };
-    nextFunction = vi.fn();
+  it('sets trace headers and logs the response', async () => {
+    const { logger, lines } = captureLogger();
+    const { port } = await start(logger);
+    const response = await fetch(`http://127.0.0.1:${port}/ok`, {
+      headers: { 'x-trace-id': 'trace-fastify' },
+    });
+    await response.json();
+
+    expect(response.headers.get('x-trace-id')).toBe('trace-fastify');
+    await waitForLines(lines, 1);
+    const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(record.request).toMatchObject({ method: 'GET', url: '/ok', statusCode: 200 });
+    expect(record.traceId).toBe('trace-fastify');
   });
+});
 
-  it('should create error logger middleware', () => {
-    const middleware = createErrorLogger(logger);
-    expect(middleware).toBeInstanceOf(Function);
-  });
+describe('Koa adapter', () => {
+  it('sets trace headers, logs errors and keeps request log in finally', async () => {
+    const { logger, lines } = captureLogger();
+    const app = new Koa();
+    app.use(koaRequestLogger(logger));
+    app.use((ctx) => {
+      if (ctx.url === '/ok') {
+        ctx.body = { context: logger.getContext() };
+        return;
+      }
+      throw new Error('koa failure');
+    });
+    const port = await listen(createServer(app.callback()));
 
-  it('should log errors correctly', () => {
-    const middleware = createErrorLogger(logger);
-    const testError = new Error('Test error');
+    const okResponse = await fetch(`http://127.0.0.1:${port}/ok`, {
+      headers: { 'x-trace-id': 'trace-koa' },
+    });
+    const okBody = await okResponse.json() as { context: Record<string, unknown> };
+    expect(okResponse.headers.get('x-trace-id')).toBe('trace-koa');
+    expect(okBody.context.traceId).toBe('trace-koa');
 
-    middleware(testError, mockRequest, mockResponse, nextFunction);
+    const failResponse = await fetch(`http://127.0.0.1:${port}/fail`);
+    expect(failResponse.status).toBe(500);
+    await waitForLines(lines, 2);
 
-    expect(logger.error).toHaveBeenCalled();
-    expect(logger.error.mock.calls[0]?.[0]).toContain('Test error');
-    expect(logger.error.mock.calls[0]?.[1]).toMatchObject({ method: 'GET' });
-    expect(nextFunction).toHaveBeenCalledWith(testError);
+    const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records.some((record) => record.level === 'error')).toBe(true);
+    const failLog = records.find((record) => {
+      const request = record.request as Record<string, unknown> | undefined;
+      return request?.url === '/fail';
+    });
+    expect(failLog).toBeDefined();
   });
 });
