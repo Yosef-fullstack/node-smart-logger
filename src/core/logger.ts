@@ -5,7 +5,7 @@ import { LOG_LEVELS } from '../constants.js';
 import { createContextManager } from '../context.js';
 import { RateLimiter } from '../rate-limiting.js';
 import type { ExtendedLogger, LogLevel, LoggerOptions } from '../types.js';
-import { sanitizeForLogging } from '../validation/sanitize.js';
+import { createSanitizer } from '../validation/sanitize.js';
 import { loggerOptionsSchema, serviceNameSchema } from '../validation/schemas.js';
 import { createShutdown } from './shutdown.js';
 
@@ -25,6 +25,7 @@ export function createLogger(service: string, options: LoggerOptions = {}): Exte
   const serviceName = serviceNameSchema.parse(service);
   const config = loggerOptionsSchema.parse(options);
   const context = createContextManager();
+  const sanitize = createSanitizer(config.sanitize);
   const limiter = new RateLimiter(config.rateLimit === false ? {} : config.rateLimit);
   const levels = Object.fromEntries(LOG_LEVELS.map((level, index) => [level, index]));
   let shuttingDown = false;
@@ -43,7 +44,7 @@ export function createLogger(service: string, options: LoggerOptions = {}): Exte
       service: serviceName,
       ...(limit.sampled ? { sampled: true } : {}),
     };
-    const sanitized = sanitizeForLogging(fields, config.sanitize);
+    const sanitized = sanitize(fields);
     if (typeof sanitized !== 'object' || sanitized === null || Array.isArray(sanitized)) {
       return false;
     }

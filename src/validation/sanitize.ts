@@ -25,7 +25,7 @@ function escapeControls(value: string): string {
   }).join('');
 }
 
-export function sanitizeForLogging(value: unknown, options: SanitizeOptions = {}): unknown {
+export function createSanitizer(options: SanitizeOptions = {}): (value: unknown) => unknown {
   const parsed = sanitizeOptionsSchema.parse(options);
   const maxDepth = parsed.maxDepth ?? 10;
   const maxStringLength = parsed.maxStringLength ?? 10_000;
@@ -33,85 +33,91 @@ export function sanitizeForLogging(value: unknown, options: SanitizeOptions = {}
   for (const key of parsed.redactKeys ?? []) {
     sensitiveKeys.add(normalizeKey(key));
   }
-  const ancestors = new WeakSet<object>();
-
-  function sanitizeString(input: string): string {
-    const urlsRedacted = input.replace(/https?:\/\/[^\s<>"']+/gi, (candidate): string => {
-      try {
-        const url = new URL(candidate);
-        if (url.username || url.password) {
-          url.username = REDACTED;
-          url.password = '';
-        }
-        for (const key of new Set(url.searchParams.keys())) {
-          if (sensitiveKeys.has(normalizeKey(key))) {
-            url.searchParams.set(key, REDACTED);
+  return (value: unknown): unknown => {
+    const ancestors = new WeakSet<object>();
+  
+    function sanitizeString(input: string): string {
+      const urlsRedacted = input.replace(/https?:\/\/[^\s<>"']+/gi, (candidate): string => {
+        try {
+          const url = new URL(candidate);
+          if (url.username || url.password) {
+            url.username = REDACTED;
+            url.password = '';
           }
+          for (const key of new Set(url.searchParams.keys())) {
+            if (sensitiveKeys.has(normalizeKey(key))) {
+              url.searchParams.set(key, REDACTED);
+            }
+          }
+          return url.href;
+        } catch {
+          return REDACTED;
         }
-        return url.href;
+      });
+      const escaped = escapeControls(urlsRedacted);
+      return escaped.length > maxStringLength
+        ? `${escaped.slice(0, maxStringLength)}[TRUNCATED]`
+        : escaped;
+    }
+  
+    function visit(input: unknown, depth: number): unknown {
+      if (typeof input === 'string') return sanitizeString(input);
+      if (input === null || input === undefined || typeof input === 'boolean') return input;
+      if (typeof input === 'number') return Number.isFinite(input) ? input : String(input);
+      if (typeof input === 'bigint') return input.toString();
+      if (typeof input === 'symbol') return '[Symbol]';
+      if (typeof input === 'function') return '[Function]';
+      if (typeof input !== 'object') return '[Unsupported]';
+      if (ancestors.has(input)) return '[Circular]';
+      if (depth >= maxDepth) return '[MaxDepth]';
+      if (input instanceof Date) {
+        return Number.isNaN(input.getTime()) ? '[Invalid Date]' : input.toISOString();
+      }
+      if (ArrayBuffer.isView(input) || input instanceof ArrayBuffer) return '[Binary]';
+  
+      ancestors.add(input);
+      try {
+        if (Array.isArray(input)) {
+          return Array.from({ length: input.length }, (_, index): unknown => {
+            const descriptor = Object.getOwnPropertyDescriptor(input, String(index));
+            return descriptor && 'value' in descriptor
+              ? visit(descriptor.value, depth + 1)
+              : '[Accessor or empty slot]';
+          });
+        }
+        const output: Record<string, unknown> = {};
+        const descriptors = Object.getOwnPropertyDescriptors(input);
+        for (const [key, descriptor] of Object.entries(descriptors)) {
+          if (!descriptor.enumerable && !(input instanceof Error && ['name', 'message', 'stack', 'cause'].includes(key))) {
+            continue;
+          }
+          const sanitized = sensitiveKeys.has(normalizeKey(key))
+            ? REDACTED
+            : 'value' in descriptor
+              ? visit(descriptor.value, depth + 1)
+              : '[Accessor]';
+          Object.defineProperty(output, sanitizeString(key), {
+            value: sanitized,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        }
+        if (input instanceof Error && !Object.hasOwn(output, 'name')) {
+          output.name = 'Error';
+        }
+        return output;
       } catch {
-        return REDACTED;
+        return '[Unserializable]';
+      } finally {
+        ancestors.delete(input);
       }
-    });
-    const escaped = escapeControls(urlsRedacted);
-    return escaped.length > maxStringLength
-      ? `${escaped.slice(0, maxStringLength)}[TRUNCATED]`
-      : escaped;
-  }
-
-  function visit(input: unknown, depth: number): unknown {
-    if (typeof input === 'string') return sanitizeString(input);
-    if (input === null || input === undefined || typeof input === 'boolean') return input;
-    if (typeof input === 'number') return Number.isFinite(input) ? input : String(input);
-    if (typeof input === 'bigint') return input.toString();
-    if (typeof input === 'symbol') return '[Symbol]';
-    if (typeof input === 'function') return '[Function]';
-    if (typeof input !== 'object') return '[Unsupported]';
-    if (ancestors.has(input)) return '[Circular]';
-    if (depth >= maxDepth) return '[MaxDepth]';
-    if (input instanceof Date) {
-      return Number.isNaN(input.getTime()) ? '[Invalid Date]' : input.toISOString();
     }
-    if (ArrayBuffer.isView(input) || input instanceof ArrayBuffer) return '[Binary]';
+  
+    return visit(value, 0);
+  };
+}
 
-    ancestors.add(input);
-    try {
-      if (Array.isArray(input)) {
-        return Array.from({ length: input.length }, (_, index): unknown => {
-          const descriptor = Object.getOwnPropertyDescriptor(input, String(index));
-          return descriptor && 'value' in descriptor
-            ? visit(descriptor.value, depth + 1)
-            : '[Accessor or empty slot]';
-        });
-      }
-      const output: Record<string, unknown> = {};
-      const descriptors = Object.getOwnPropertyDescriptors(input);
-      for (const [key, descriptor] of Object.entries(descriptors)) {
-        if (!descriptor.enumerable && !(input instanceof Error && ['name', 'message', 'stack', 'cause'].includes(key))) {
-          continue;
-        }
-        const sanitized = sensitiveKeys.has(normalizeKey(key))
-          ? REDACTED
-          : 'value' in descriptor
-            ? visit(descriptor.value, depth + 1)
-            : '[Accessor]';
-        Object.defineProperty(output, sanitizeString(key), {
-          value: sanitized,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      }
-      if (input instanceof Error && !Object.hasOwn(output, 'name')) {
-        output.name = 'Error';
-      }
-      return output;
-    } catch {
-      return '[Unserializable]';
-    } finally {
-      ancestors.delete(input);
-    }
-  }
-
-  return visit(value, 0);
+export function sanitizeForLogging(value: unknown, options: SanitizeOptions = {}): unknown {
+  return createSanitizer(options)(value);
 }

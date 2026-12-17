@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sanitizeForLogging } from '../src/validation/sanitize.js';
+import { createSanitizer, sanitizeForLogging } from '../src/validation/sanitize.js';
 
 describe('sanitizeForLogging', () => {
   it('redacts nested keys without mutating the input', () => {
@@ -102,5 +102,19 @@ describe('sanitizeForLogging', () => {
   it('rejects invalid configuration', () => {
     expect(() => sanitizeForLogging('value', { maxDepth: -1 })).toThrow();
     expect(() => sanitizeForLogging('value', { maxStringLength: 0 })).toThrow();
+  });
+});
+
+describe('createSanitizer', () => {
+  it('isolates configuration and resets traversal state between calls', () => {
+    const keys = ['email'];
+    const sanitize = createSanitizer({ redactKeys: keys });
+    keys.push('safe');
+    const input: Record<string, unknown> = { email: 'private', safe: true };
+    input.self = input;
+    const expected = { email: '[REDACTED]', safe: true, self: '[Circular]' };
+    expect(sanitize(input)).toEqual(expected);
+    expect(sanitize(input)).toEqual(expected);
+    expect(createSanitizer()({ email: 'public' })).toEqual({ email: 'public' });
   });
 });

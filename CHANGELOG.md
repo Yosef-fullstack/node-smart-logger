@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [2.0.0] — release candidate
+## [2.0.0-rc.1] — release candidate
 
 Major rewrite of the package. See `MIGRATION.md` for the upgrade guide.
 
