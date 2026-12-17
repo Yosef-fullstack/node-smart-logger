@@ -3,294 +3,201 @@
 [![npm version](https://img.shields.io/npm/v/@vitaly-yosef/node-smart-logger.svg)](https://www.npmjs.com/package/@vitaly-yosef/node-smart-logger)
 [![Downloads](https://img.shields.io/npm/dm/@vitaly-yosef/node-smart-logger.svg)](https://www.npmjs.com/package/@vitaly-yosef/node-smart-logger)
 [![Build Status](https://github.com/Yosef-fullstack/node-smart-logger/actions/workflows/main.yml/badge.svg)](https://github.com/Yosef-fullstack/node-smart-logger/actions)
-[![Coverage Status Coveralls](https://coveralls.io/repos/github/Yosef-fullstack/node-smart-logger/badge.svg?branch=master)](https://coveralls.io/github/Yosef-fullstack/node-smart-logger?branch=master)
-[![Coverage Status Codecov](https://codecov.io/gh/yosef-fullstack/node-smart-logger/branch/master/graph/badge.svg)](https://codecov.io/gh/yosef-fullstack/node-smart-logger/branch/master/graph/badge.svg)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Универсальный модуль логирования с расширенными функциями, включая структурированное логирование в формате JSON, интеграцию с AWS CloudWatch Logs и контекстное логирование. Его можно использовать как для ESM, так и для CommonJS.
+Структурированный логгер для Node.js на базе Winston: контекст на
+`AsyncLocalStorage` для каждого экземпляра, редактирование секретов,
+rate limiting, типизированный shutdown и опциональные middleware-адаптеры
+и облачные транспорты.
+
+> **v2 — мажорный релиз с ломающими изменениями.** Только ESM,
+> Node.js >= 22.12. Переход с 1.x — см. [MIGRATION.md](MIGRATION.md)
+> и [CHANGELOG](CHANGELOG.md).
 
 ## Возможности
 
-- Структурированное логирование в формате JSON
-- Гибкий выбор формата логов (текст для разработки, JSON для продакшена)
-- Ротация лог-файлов с компрессией
-- Интеграция с AWS CloudWatch Logs
-- Контекстное логирование (trace ID, request ID, operation ID, device ID, user ID)
-- Расширенные уровни логирования и цвета для лучшей видимости и фильтрации
-- Логирование метаданных (имя хоста, окружение, имя сервиса)
-- Middleware для HTTP-запросов с автоматическим трейсингом
-- Middleware для обработки ошибок
-- Совместимость с модулями ESM и CommonJS (import/require)
+- **Структурированный JSON-вывод** с опциональным маппингом `gcp` для
+  Google Cloud Logging (`severity`, `stack_trace`,
+  `logging.googleapis.com/trace`)
+- **Контекст на экземпляр** через `AsyncLocalStorage` — trace/request/
+  operation ID без глобального состояния
+- **Глубокая санитизация** — редактирование секретов в полях и
+  подписанных URL, защита от циклов/глубины/длины и инъекций в логи
+- **Rate limiting на экземпляр** — общий и поуровневый лимиты,
+  настраиваемый sampling и метрики
+- **Middleware-адаптеры** для Express, Fastify, Koa (optional peer deps)
+- **Адаптер CloudWatch-транспорта** (optional peer deps)
+- **Ограниченный shutdown на экземпляр** — без регистрации обработчиков
+  сигналов при импорте и без `process.exit`
+- **TypeScript-first** — строгие типы, опции валидируются Zod
 
-## Новое в версии 1.3.0
+## Требования
 
-### Добавлено
-- **Ограничение частоты логов**: Защита от переполнения (1000 логов/секунду)
-- **Корректное завершение**: Гарантированная запись всех логов перед завершением
-- **Улучшенная обработка ошибок**: Более информативные сообщения и трассировка стека
-- **Расширенное тестирование**: Полное покрытие тестами всех функций
-
-### Изменено
-- Метод resetRateLimit теперь принимает необязательный параметр timestamp
-- Улучшено форматирование логов и работа с контекстом
-
-### Исправлено
-- Исправлена работа с контекстом в асинхронных операциях
-- Улучшены типы TypeScript
-- Различные исправления ошибок и улучшение производительности
+- Node.js **>= 22.12.0**
+- Только ESM (`import`); CommonJS не поддерживается
 
 ## Установка
 
 ```bash
-# Используя npm
 npm install @vitaly-yosef/node-smart-logger
-
-# Используя yarn
-yarn add @vitaly-yosef/node-smart-logger
-
-# Используя pnpm
-pnpm add @vitaly-yosef/node-smart-logger
+# опциональные зависимости — только то, что используете:
+npm install express          # express middleware
+npm install fastify          # fastify hooks
+npm install koa              # koa middleware
+npm install winston-cloudwatch @aws-sdk/client-cloudwatch-logs  # CloudWatch
 ```
 
-## Использование
+## Быстрый старт
 
-### Базовое использование
-
-```javascript
+```ts
 import { createLogger } from '@vitaly-yosef/node-smart-logger';
 
-// Создание экземпляра логгера с именем сервиса и путем к лог-файлам
-const logger = createLogger('my-service', './logs');
+const logger = createLogger('payments', {
+  level: 'info',
+  console: 'stdout',      // 'stdout' | 'stderr' | false
+  files: true,            // явное включение файлового вывода
+});
 
-// Логирование на разных уровнях
-logger.debug('Отладочное сообщение');
-logger.info('Информационное сообщение');
-logger.warn('Предупреждение');
-logger.error('Сообщение об ошибке');
-logger.alert('Критическое предупреждение');
+logger.info('service started', { port: 3000 });
 ```
 
-### Контекстное логирование
+## Опции
 
-```javascript
-import { createLogger, setLoggerContext, clearLoggerContext, generateLoggerTraceId } from '@vitaly-yosef/node-smart-logger';
+```ts
+createLogger(service: string, options?: LoggerOptions)
 
-const logger = createLogger('my-service', './logs');
-
-// Генерация и установка контекста
-const traceId = generateLoggerTraceId();
-setLoggerContext({ traceId, deviceId: 'device-123' });
-
-// Логи будут содержать контекст
-logger.info('Обработка данных устройства');
-
-// Очистка контекста после завершения операции
-clearLoggerContext();
-```
-
-Дополнительные примеры контекстного логирования.
-
-```javascript
-const { createLogger, setLoggerContext, clearLoggerContext } = require('@vitaly-yosef/node-smart-logger');
-
-const logger = createLogger('my-service', './logs');
-
-function processDevice(deviceId, data) {
-  setLoggerContext({ 
-    operationId: 'process-device',
-    deviceId: deviceId
-  });
-  
-  try {
-    logger.info(`Обработка данных устройства`); // Лог будет содержать deviceId и operationId
-    // ... обработка данных ...
-    logger.info(`Данные устройства успешно обработаны`);
-    return result;
-  } catch (error) {
-    logger.error(`Ошибка обработки данных устройства: ${error.message}`);
-    throw error;
-  } finally {
-    // Очистка контекста после завершения операции
-    clearLoggerContext();
-  }
+interface LoggerOptions {
+  level?: LogLevel;                 // по умолчанию 'info'
+  format?: 'json' | 'text';         // по умолчанию 'json'
+  jsonFormat?: 'default' | 'gcp';   // маппинг GCP (только json)
+  console?: 'stdout' | 'stderr' | false; // по умолчанию 'stdout'
+  files?: boolean;                  // по умолчанию false
+  logDir?: string;                  // по умолчанию './logs'
+  transports?: LoggerTransport[];   // дополнительные транспорты winston
+  rateLimit?: RateLimitConfig | false;
+  sanitize?: SanitizeOptions;       // redactKeys, maxDepth, maxStringLength
 }
 ```
 
-Или более удобный способ с использованием метода ```withOperationContext```.
+Уровни: `critical < alert < error < warn < info < http < verbose <
+debug < silly` — для request-логов middleware нужен `level: 'http'`
+или ниже.
 
-```javascript
-const { createLogger } = require('@vitaly-yosef/node-smart-logger');
+## Контекст
 
-const logger = createLogger('my-service', './logs');
-
-function processDevice(deviceId, data) {
-  return logger.withOperationContext(
-    { operationId: 'process-device', deviceId },
-    () => {
-      logger.info(`Обработка данных устройства`); // с контекстом
-      // ... обработка данных ...
-      logger.info(`Данные устройства успешно обработаны`); // с контекстом
-      return result;
-    }
-  );
-}
-```
-
-> **Примечание**: Метод `withOperationContext` возвращает результат выполнения callback-функции, если она была передана, или сгенерированный operation ID, если callback не был предоставлен. Это позволяет легко интегрировать управление контекстом с существующим потоком кода.
-
-### HTTP-логгер с middleware для трейсинга
-
-```javascript
-import express from 'express';
-import { createLogger, createHttpLogger, createErrorLogger } from '@vitaly-yosef/node-smart-logger';
-
-const app = express();
-const logger = createLogger('api-service', './logs');
-
-// Middleware для логирования HTTP-запросов с трейсингом
-app.use(createHttpLogger(logger));
-
-// Middleware для логирования ошибок
-app.use(createErrorLogger(logger));
-
-app.get('/api/devices', (req, res) => {
-  // Контекст уже установлен в middleware
-  logger.info('Получение списка устройств');
-  
-  // Добавление дополнительного контекста
-  logger.setContext({ userId: req.user?.id });
-  
-  // Логика обработки запроса
-  res.json({ devices: [] });
+```ts
+logger.setContext({ userId: 'u-1' });
+logger.withOperationContext({ requestId: 'r-1' }, async () => {
+  logger.info('inside');   // содержит requestId + сгенерированный operationId
 });
+logger.info('outside');    // контекст восстановлен
+```
 
-app.listen(3000, () => {
-  logger.info('Сервер запущен на порту 3000');
+Идентификаторы контекста принимают любые строки — подходят
+OpenTelemetry и GCP trace ID.
+
+## Rate limiting
+
+```ts
+const logger = createLogger('svc', {
+  rateLimit: {
+    globalLimit: 1000,              // за windowMs
+    windowMs: 1000,
+    perLevelLimits: { debug: 100 },
+    samplingRates: { info: 0.1 },
+  },
 });
+logger.getRateLimitMetrics();       // счётчики всего/отброшено/sampled/хиты
 ```
 
-### Интеграция с AWS CloudWatch Logs
+`rateLimit: false` полностью отключает ограничение.
 
-Для включения логирования в AWS CloudWatch установите следующие переменные окружения:
+## Middleware
 
-```
-AWS_CLOUDWATCH_ENABLED=true
-AWS_CLOUDWATCH_GROUP=IoTMonSys-ServiceName
-AWS_CLOUDWATCH_STREAM=instance-name
-AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=your_access_key
-AWS_SECRET_ACCESS_KEY=your_secret_key
-```
+```ts
+// Express
+import { expressRequestLogger, expressErrorLogger }
+  from '@vitaly-yosef/node-smart-logger/middleware/express';
+app.use(expressRequestLogger(logger));
+app.use(expressErrorLogger(logger));
 
-> **Примечание**: При использовании `LOG_FORMAT=text` с `AWS_CLOUDWATCH_ENABLED=true`, ваши локальные логи будут в текстовом формате, но CloudWatch будет получать логи в формате JSON для лучшего анализа и фильтрации.
+// Fastify
+import { fastifyLogger } from '@vitaly-yosef/node-smart-logger/middleware/fastify';
+const hooks = fastifyLogger(logger);
+fastify.addHook('onRequest', hooks.onRequest);
+fastify.addHook('onResponse', hooks.onResponse);
+fastify.addHook('onError', hooks.onError);
 
-## Уровни логирования
-
-- `alert`: 0 - Критические ошибки, требующие немедленных действий
-- `error`: 1 - Ошибки, нарушающие работу приложения
-- `warn`: 2 - Предупреждения, не мешающие работе приложения
-- `info`: 3 - Информационные сообщения о работе приложения
-- `http`: 4 - Логирование HTTP-запросов
-- `debug`: 5 - Отладочная информация
-
-## Форматы логов
-
-Логгер поддерживает два формата вывода, которые можно настроить через переменную окружения `LOG_FORMAT`:
-
-### Текстовый формат (`LOG_FORMAT=text`)
-
-Человекочитаемый формат с цветами в консоли, идеально подходит для разработки:
-
-```log
-2025-06-12 17:14:51:1451 [udp-listener] INFO [trace:abc123] [operation:process-data]: Данные устройства успешно обработаны
+// Koa
+import { koaRequestLogger } from '@vitaly-yosef/node-smart-logger/middleware/koa';
+app.use(koaRequestLogger(logger));
 ```
 
-В консоли этот формат отображается с цветами:
-- Временная метка: серый
-- Имя сервиса (`[udp-listener]`): синий
-- Уровень логирования (`INFO`): зеленый для info, желтый для warn, красный для error
-- Контекст (`[trace:abc123]`): фиолетовый
-- Сообщение: белый
+Адаптеры читают заголовки `x-trace-id` / `x-request-id` (генерируя ID
+при отсутствии), возвращают их в ответных заголовках, ограничивают
+контекст рамками запроса и пишут `method url statusCode durationMs`
+(`error` при >= 500, `warn` при >= 400, иначе `http`).
+Опции: `{ minStatusToLog, skipLogging }`.
 
-Это делает логи более читаемыми и позволяют быстро выделять важную информацию.
+## CloudWatch
 
-### JSON формат (`LOG_FORMAT=json`)
+```ts
+import { createCloudWatchTransport }
+  from '@vitaly-yosef/node-smart-logger/transports/cloudwatch';
 
-Машиночитаемый формат, идеально подходит для продакшена и интеграции с CloudWatch:
-
-```json
-{
-  "timestamp": "2025-06-12T17:14:51.451Z",
-  "level": "info",
-  "message": "Данные устройства успешно обработаны",
-  "service": "udp-listener",
-  "hostname": "server-name",
-  "environment": "production",
-  "traceId": "abc123",
-  "operationId": "process-data",
-  "deviceId": "device-456"
-}
-```
-
-> **Важно**: Логи CloudWatch всегда отправляются в формате JSON независимо от настройки `LOG_FORMAT` для обеспечения правильного парсинга и анализа в AWS CloudWatch.
-
-## Тестирование
-
-Проект использует Jest для тестирования. Тесты находятся в директории `src/__tests__`.
-
-### Запуск тестов
-
-```bash
-# Запуск всех тестов
-npm test
-
-# Запуск тестов с покрытием
-npm test -- --coverage
-```
-
-### Структура тестов
-
-Тесты структурированы для проверки:
-- Основной функциональности логгера
-- Управления контекстом
-- HTTP middleware
-- Middleware обработки ошибок
-
-### Мокирование зависимостей
-
-При написании тестов для кода, использующего этот логгер, вам может потребоваться его мокировать. Вот пример:
-
-```javascript
-// Мок модуля логгера
-jest.mock('@vitaly-yosef/node-smart-logger', () => {
-  return {
-    createLogger: jest.fn().mockReturnValue({
-      info: jest.fn(),
-      error: jest.fn(),
-      warn: jest.fn(),
-      debug: jest.fn(),
-      setContext: jest.fn(),
-      getContext: jest.fn(),
-      clearContext: jest.fn(),
-      generateTraceId: jest.fn()
-    }),
-    createHttpLogger: jest.fn().mockReturnValue((req, res, next) => next()),
-    createErrorLogger: jest.fn().mockReturnValue((err, req, res, next) => next(err))
-  };
+const logger = createLogger('svc', {
+  transports: [createCloudWatchTransport({
+    logGroupName: 'my-group',
+    logStreamName: 'my-stream',
+    awsRegion: 'eu-west-1',
+  })],
 });
 ```
 
-## Настройки
+## GCP Cloud Logging
 
-Модуль логирования использует следующие переменные окружения:
+```ts
+const logger = createLogger('svc', { jsonFormat: 'gcp' });
+```
 
-| Переменная | Описание | Значение по умолчанию |
-|------------|----------|----------------------|
-| NODE_ENV | Окружение (development/production) | development |
-| LOG_FORMAT | Формат логов (text/json) | text для development, json для production |
-| AWS_CLOUDWATCH_ENABLED | Включить отправку логов в CloudWatch | false |
-| AWS_CLOUDWATCH_GROUP | Имя группы логов CloudWatch | - |
-| AWS_CLOUDWATCH_STREAM | Имя потока логов CloudWatch (по умолчанию: hostname-date) | - |
-| AWS_REGION | Регион AWS | - |
-| AWS_ACCESS_KEY_ID | ID ключа доступа AWS | - |
-| AWS_SECRET_ACCESS_KEY | Секретный ключ доступа AWS | - |
+Записи содержат `severity`, `stack_trace`,
+`logging.googleapis.com/trace` — подходит для сбора stdout на
+Cloud Run / GKE / GCE.
+
+## Shutdown
+
+```ts
+const { timedOut, errors } = await logger.shutdown({ timeoutMs: 5000 });
+```
+
+На экземпляр, идемпотентно, с ограничением по `timeoutMs`. Библиотека
+не регистрирует обработчики сигналов и не вызывает `process.exit` —
+подключите свои:
+
+```ts
+process.on('SIGTERM', () => {
+  void logger.shutdown().finally(() => process.exit(0));
+});
+```
+
+## Санитизация
+
+```ts
+import { sanitizeForLogging } from '@vitaly-yosef/node-smart-logger';
+
+sanitizeForLogging({ password: 'secret', url: 'https://x/?token=t' });
+// { password: '[REDACTED]', url: 'https://x/?token=%5BREDACTED%5D' }
+```
+
+Применяется к каждой лог-записи автоматически; настройки — через
+опцию `sanitize`.
+
+## Документация
+
+- [CHANGELOG.md](CHANGELOG.md) — история релизов и ломающие изменения
+- [MIGRATION.md](MIGRATION.md) — руководство по переходу v1 → v2
+- [README.md](README.md) — English version
+
+## Лицензия
+
+MIT

@@ -3,16 +3,19 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
     "esModuleInterop": true,
-    "declaration": true,
-    "outDir": "./dist",
+    "verbatimModuleSyntax": true,
     "strict": true,
-    "skipLibCheck": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
     "forceConsistentCasingInFileNames": true,
-    "sourceMap": true,
-    "typeRoots": ["./node_modules/@types", "./src/types"],
-    "isolatedModules": true
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "**/*.test.ts", "dist"]
+  "include": ["src", "test", "vitest.config.ts"],
+  "exclude": ["node_modules", "dist", "coverage"]
 }
