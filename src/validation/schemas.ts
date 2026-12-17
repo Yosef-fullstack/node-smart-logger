@@ -11,8 +11,8 @@ export const jsonFormatSchema = z.enum(JSON_FORMATS);
 export const serviceNameSchema = z.string().trim().min(1).max(100);
 
 const contextIdSchema = z.string().min(1).max(1024);
-const positiveIntegerSchema = z.number().int().positive().safe();
-const nonNegativeIntegerSchema = z.number().int().nonnegative().safe();
+const positiveIntegerSchema = z.number().int().positive();
+const nonNegativeIntegerSchema = z.number().int().nonnegative();
 const timerDelaySchema = positiveIntegerSchema.max(2_147_483_647);
 
 export const loggerContextSchema = z
@@ -23,15 +23,15 @@ export const loggerContextSchema = z
     deviceId: contextIdSchema.optional(),
     userId: contextIdSchema.optional(),
   })
-  .passthrough();
+  .loose();
 
 export const rateLimitConfigSchema = z
   .object({
     globalLimit: positiveIntegerSchema.optional(),
     windowMs: positiveIntegerSchema.optional(),
-    perLevelLimits: z.record(logLevelSchema, nonNegativeIntegerSchema).optional(),
+    perLevelLimits: z.partialRecord(logLevelSchema, nonNegativeIntegerSchema).optional(),
     samplingRates: z
-      .record(logLevelSchema, z.number().finite().min(0).max(1))
+      .partialRecord(logLevelSchema, z.number().min(0).max(1))
       .optional(),
   })
   .strict();
@@ -54,7 +54,7 @@ export const loggerTransportSchema: z.ZodType<Logger['transports'][number]> = z.
     typeof value.on === 'function' &&
     'end' in value &&
     typeof value.end === 'function',
-  { message: 'Expected a Winston transport with log, on, and end methods' },
+  { error: 'Expected a Winston transport with log, on, and end methods' },
 );
 
 export type LoggerOptionsShape = {
@@ -85,7 +85,7 @@ export const loggerOptionsSchema: z.ZodType<LoggerOptionsShape> = z
   .superRefine((options, context): void => {
     if (options.jsonFormat === 'gcp' && options.format === 'text') {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         path: ['jsonFormat'],
         message: 'GCP JSON formatting cannot be combined with text output',
       });
