@@ -1,13 +1,18 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import winston from 'winston';
 import { LOG_LEVELS } from '../constants.js';
 import { createContextManager } from '../context.js';
 import { RateLimiter } from '../rate-limiting.js';
-import type { ExtendedLogger, LogLevel, LoggerOptions } from '../types.js';
+import type { ExtendedLogger, LogLevel, LoggerOptions, LoggerTransport } from '../types.js';
 import { createSanitizer } from '../validation/sanitize.js';
 import { loggerOptionsSchema, serviceNameSchema } from '../validation/schemas.js';
 import { createShutdown } from './shutdown.js';
+
+export function createStreamTransport(stream: Writable): LoggerTransport {
+  return new winston.transports.Stream({ stream });
+}
 
 const GCP_SEVERITY: Record<LogLevel, string> = {
   critical: 'CRITICAL',
@@ -77,13 +82,13 @@ export function createLogger(service: string, options: LoggerOptions = {}): Exte
     : winston.format.json();
 
   const transports: winston.Logger['transports'] = [...(config.transports ?? [])];
-  if (config.console !== false) {
+  if (config.console !== false && config.silent !== true) {
     transports.push(new winston.transports.Console({
       stderrLevels: config.console === 'stderr' ? [...LOG_LEVELS] : [],
       consoleWarnLevels: [],
     }));
   }
-  if (config.files === true) {
+  if (config.files === true && config.silent !== true) {
     const directory = path.resolve(config.logDir ?? 'logs');
     mkdirSync(directory, { recursive: true });
     transports.push(new winston.transports.File({
@@ -91,12 +96,21 @@ export function createLogger(service: string, options: LoggerOptions = {}): Exte
     }));
   }
   if (transports.length === 0) {
-    throw new Error('At least one logger output must be enabled');
+    if (config.silent === true) {
+      transports.push(createStreamTransport(new Writable({
+        write(_chunk, _encoding, callback): void {
+          callback();
+        },
+      })));
+    } else {
+      throw new Error('At least one logger output must be enabled');
+    }
   }
 
   const logger = winston.createLogger({
     levels,
     level: config.level ?? 'info',
+    silent: config.silent === true,
     format: winston.format.combine(
       winston.format.errors({ stack: true }),
       enrich(),

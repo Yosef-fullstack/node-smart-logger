@@ -142,6 +142,33 @@ describe('Fastify adapter', () => {
     expect(record.request).toMatchObject({ method: 'GET', url: '/ok', statusCode: 200 });
     expect(record.traceId).toBe('trace-fastify');
   });
+
+  it('propagates setContext from async hooks and redacts relative URL query secrets', async () => {
+    const { logger, lines } = captureLogger();
+    const app = Fastify();
+    const hooks = fastifyLogger(logger);
+    app.addHook('onRequest', hooks.onRequest);
+    app.addHook('onRequest', async () => {
+      await Promise.resolve();
+      logger.setContext({ userId: 'user-async' });
+    });
+    app.addHook('onResponse', hooks.onResponse);
+    app.get('/ok', () => ({ context: logger.getContext() }));
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    resources.push({ close: (): Promise<unknown> => app.close() });
+    const { port } = app.server.address() as AddressInfo;
+
+    const response = await fetch(`http://127.0.0.1:${port}/ok?token=topsecret&mode=read`);
+    const body = await response.json() as { context: Record<string, unknown> };
+
+    expect(body.context.userId).toBe('user-async');
+    await waitForLines(lines, 1);
+    const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(record.userId).toBe('user-async');
+    expect(record.message).toBe('GET /ok?token=%5BREDACTED%5D&mode=read 200');
+    expect(record.request).toMatchObject({ url: '/ok?token=%5BREDACTED%5D&mode=read' });
+    expect(lines.join('')).not.toContain('topsecret');
+  });
 });
 
 describe('Koa adapter', () => {

@@ -1,4 +1,4 @@
-export { createLogger } from './core/logger.js';
+export { createLogger, createStreamTransport } from './core/logger.js';
 export { createContextManager } from './context.js';
 export type { ContextManager } from './context.js';
 export { RateLimiter } from './rate-limiting.js';

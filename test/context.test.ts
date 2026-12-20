@@ -107,4 +107,18 @@ describe('ContextManager', () => {
       expect(manager.getContext()).toEqual({ userId: 'valid' });
     });
   });
+
+  it('propagates setContext from nested async calls back to the enclosing scope', async () => {
+    const manager = createContextManager();
+    const authenticate = async (): Promise<void> => {
+      await Promise.resolve();
+      manager.setContext({ userId: 'user-42' });
+    };
+
+    await manager.withOperationContext({ requestId: 'req-1' }, async () => {
+      await authenticate();
+      expect(manager.getContext()).toMatchObject({ requestId: 'req-1', userId: 'user-42' });
+    });
+    expect(manager.getContext()).toEqual({});
+  });
 });

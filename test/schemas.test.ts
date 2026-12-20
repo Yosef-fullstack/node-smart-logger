@@ -79,7 +79,12 @@ describe('validation schemas', () => {
     const transport = new winston.transports.Console();
     try {
       expect(loggerTransportSchema.parse(transport)).toBe(transport);
-      for (const value of [null, {}, { log: (): void => {} }]) {
+      for (const value of [
+        null,
+        {},
+        { log: (): void => {} },
+        { log: (): void => {}, on: (): void => {}, end: (): void => {} },
+      ]) {
         expect(loggerTransportSchema.safeParse(value).success).toBe(false);
       }
     } finally {
