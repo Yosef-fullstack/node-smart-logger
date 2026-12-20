@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { Writable } from 'node:stream';
 import winston from 'winston';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -155,5 +158,34 @@ describe('createLogger', () => {
     logger.info('via-helper', { ok: true });
     expect(await logger.shutdown()).toEqual({ timedOut: false, errors: [] });
     expect(parse(lines[0])).toMatchObject({ service: 'stream-service', message: 'via-helper', ok: true });
+  });
+
+  it('resets rate limit counters and supports file and stderr outputs', async () => {
+    const { logger, lines } = capture({ rateLimit: { globalLimit: 1 } });
+    logger.info('first');
+    logger.info('dropped');
+    logger.resetRateLimit();
+    logger.info('after-reset');
+    await logger.shutdown();
+    expect(lines).toHaveLength(2);
+    expect(parse(lines[1]).message).toBe('after-reset');
+
+    const stderrLogger = createLogger('stderr-service', { console: 'stderr' });
+    expect(await stderrLogger.shutdown()).toEqual({ timedOut: false, errors: [] });
+
+    const directory = mkdtempSync(path.join(tmpdir(), 'smart-logger-'));
+    try {
+      const fileLogger = createLogger('file-service', {
+        console: false,
+        files: true,
+        logDir: directory,
+      });
+      fileLogger.info('persisted');
+      expect(await fileLogger.shutdown()).toEqual({ timedOut: false, errors: [] });
+      const content = readFileSync(path.join(directory, 'application.log'), 'utf8');
+      expect(content).toContain('persisted');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
