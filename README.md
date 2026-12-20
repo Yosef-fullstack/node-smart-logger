@@ -9,29 +9,29 @@ Structured logger for Node.js built on Winston: per-instance
 AsyncLocalStorage context propagation, secret redaction, rate limiting,
 typed shutdown, and optional framework middleware and cloud transports.
 
-> **v2 is a breaking release.** ESM-only, Node.js >= 22.12.
+> v2 is a breaking release. ESM-only, Node.js >= 22.12.
 > Upgrading from 1.x? Read [MIGRATION.md](MIGRATION.md) and the
 > [CHANGELOG](CHANGELOG.md).
 
 ## Features
 
-- **Structured JSON logging** with optional `gcp` field mapping for
+- Structured JSON logging with optional `gcp` field mapping for
   Google Cloud Logging (`severity`, `stack_trace`, `logging.googleapis.com/trace`)
-- **Per-instance context** via `AsyncLocalStorage` — trace/request/operation
+- Per-instance context via `AsyncLocalStorage`: trace/request/operation
   IDs without global state
-- **Deep sanitization** — redaction of secrets in fields and signed URLs,
+- Deep sanitization: redaction of secrets in fields and signed URLs,
   cycle/depth/length guards, log-injection escaping
-- **Per-instance rate limiting** — global and per-level limits with
+- Per-instance rate limiting: global and per-level limits with
   configurable sampling and metrics
-- **Middleware adapters** for Express, Fastify, Koa (optional peer deps)
-- **CloudWatch transport adapter** (optional peer deps)
-- **Bounded per-instance shutdown** — no import-time signal handlers or
+- Middleware adapters for Express, Fastify, Koa (optional peer deps)
+- CloudWatch transport adapter (optional peer deps)
+- Bounded per-instance shutdown: no import-time signal handlers or
   `process.exit`
-- **TypeScript-first** — strict types, Zod-validated options
+- TypeScript-first: strict types, Zod-validated options
 
 ## Requirements
 
-- Node.js **>= 22.12.0**
+- Node.js >= 22.12.0
 - ESM (`import`); CommonJS is not supported
 
 ## Installation
@@ -79,7 +79,7 @@ interface LoggerOptions {
 ```
 
 Custom levels: `critical < alert < error < warn < info < http < verbose <
-debug < silly` — set `level: 'http'` to see middleware request logs.
+debug < silly`: set `level: 'http'` to see middleware request logs.
 
 ## Context
 
@@ -156,7 +156,7 @@ const logger = createLogger('svc', {
 const logger = createLogger('svc', { jsonFormat: 'gcp' });
 ```
 
-Emits `severity`, `stack_trace`, `logging.googleapis.com/trace` — suitable
+Emits `severity`, `stack_trace`, `logging.googleapis.com/trace`: suitable
 for stdout ingestion on Cloud Run / GKE / GCE.
 
 ## Shutdown
@@ -166,7 +166,7 @@ const { timedOut, errors } = await logger.shutdown({ timeoutMs: 5000 });
 ```
 
 Per-instance, idempotent, bounded by `timeoutMs`. The library never
-registers signal handlers or calls `process.exit` — wire your own:
+registers signal handlers or calls `process.exit`: wire your own:
 
 ```ts
 process.on('SIGTERM', () => {
@@ -187,9 +187,9 @@ Runs on every log record automatically; configure via `sanitize` options.
 
 ## Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) — release notes and breaking changes
-- [MIGRATION.md](MIGRATION.md) — v1 → v2 upgrade guide
-- [README.ru.md](README.ru.md) — русская версия
+- [CHANGELOG.md](CHANGELOG.md): release notes and breaking changes
+- [MIGRATION.md](MIGRATION.md): v1 → v2 upgrade guide
+- [README.ru.md](README.ru.md): русская версия
 
 ## License
 
