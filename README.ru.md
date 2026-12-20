@@ -10,37 +10,37 @@
 rate limiting, типизированный shutdown и опциональные middleware-адаптеры
 и облачные транспорты.
 
-> **v2 — мажорный релиз с ломающими изменениями.** Только ESM,
-> Node.js >= 22.12. Переход с 1.x — см. [MIGRATION.md](MIGRATION.md)
+> v2: мажорный релиз с ломающими изменениями. Только ESM,
+> Node.js >= 22.12. Переход с 1.x: см. [MIGRATION.md](MIGRATION.md)
 > и [CHANGELOG](CHANGELOG.md).
 
 ## Возможности
 
-- **Структурированный JSON-вывод** с опциональным маппингом `gcp` для
+- Структурированный JSON-вывод с опциональным маппингом `gcp` для
   Google Cloud Logging (`severity`, `stack_trace`,
   `logging.googleapis.com/trace`)
-- **Контекст на экземпляр** через `AsyncLocalStorage` — trace/request/
+- Контекст на экземпляр через `AsyncLocalStorage`: trace/request/
   operation ID без глобального состояния
-- **Глубокая санитизация** — редактирование секретов в полях и
+- Глубокая санитизация: редактирование секретов в полях и
   подписанных URL, защита от циклов/глубины/длины и инъекций в логи
-- **Rate limiting на экземпляр** — общий и поуровневый лимиты,
+- Rate limiting на экземпляр: общий и поуровневый лимиты,
   настраиваемый sampling и метрики
-- **Middleware-адаптеры** для Express, Fastify, Koa (optional peer deps)
-- **Адаптер CloudWatch-транспорта** (optional peer deps)
-- **Ограниченный shutdown на экземпляр** — без регистрации обработчиков
+- Middleware-адаптеры для Express, Fastify, Koa (optional peer deps)
+- Адаптер CloudWatch-транспорта (optional peer deps)
+- Ограниченный shutdown на экземпляр: без регистрации обработчиков
   сигналов при импорте и без `process.exit`
-- **TypeScript-first** — строгие типы, опции валидируются Zod
+- TypeScript-first: строгие типы, опции валидируются Zod
 
 ## Требования
 
-- Node.js **>= 22.12.0**
+- Node.js >= 22.12.0
 - Только ESM (`import`); CommonJS не поддерживается
 
 ## Установка
 
 ```bash
 npm install @vitaly-yosef/node-smart-logger
-# опциональные зависимости — только то, что используете:
+# опциональные зависимости: только то, что используете:
 npm install express          # express middleware
 npm install fastify          # fastify hooks
 npm install koa              # koa middleware
@@ -81,7 +81,7 @@ interface LoggerOptions {
 ```
 
 Уровни: `critical < alert < error < warn < info < http < verbose <
-debug < silly` — для request-логов middleware нужен `level: 'http'`
+debug < silly`: для request-логов middleware нужен `level: 'http'`
 или ниже.
 
 ## Контекст
@@ -94,7 +94,7 @@ logger.withOperationContext({ requestId: 'r-1' }, async () => {
 logger.info('outside');    // контекст восстановлен
 ```
 
-Идентификаторы контекста принимают любые строки — подходят
+Идентификаторы контекста принимают любые строки: подходят
 OpenTelemetry и GCP trace ID.
 
 ## Rate limiting
@@ -162,7 +162,7 @@ const logger = createLogger('svc', { jsonFormat: 'gcp' });
 ```
 
 Записи содержат `severity`, `stack_trace`,
-`logging.googleapis.com/trace` — подходит для сбора stdout на
+`logging.googleapis.com/trace`: подходит для сбора stdout на
 Cloud Run / GKE / GCE.
 
 ## Shutdown
@@ -172,7 +172,7 @@ const { timedOut, errors } = await logger.shutdown({ timeoutMs: 5000 });
 ```
 
 На экземпляр, идемпотентно, с ограничением по `timeoutMs`. Библиотека
-не регистрирует обработчики сигналов и не вызывает `process.exit` —
+не регистрирует обработчики сигналов и не вызывает `process.exit`:
 подключите свои:
 
 ```ts
@@ -190,14 +190,14 @@ sanitizeForLogging({ password: 'secret', url: 'https://x/?token=t' });
 // { password: '[REDACTED]', url: 'https://x/?token=%5BREDACTED%5D' }
 ```
 
-Применяется к каждой лог-записи автоматически; настройки — через
+Применяется к каждой лог-записи автоматически; настройки: через
 опцию `sanitize`.
 
 ## Документация
 
-- [CHANGELOG.md](CHANGELOG.md) — история релизов и ломающие изменения
-- [MIGRATION.md](MIGRATION.md) — руководство по переходу v1 → v2
-- [README.md](README.md) — English version
+- [CHANGELOG.md](CHANGELOG.md): история релизов и ломающие изменения
+- [MIGRATION.md](MIGRATION.md): руководство по переходу v1 → v2
+- [README.md](README.md): English version
 
 ## Лицензия
 

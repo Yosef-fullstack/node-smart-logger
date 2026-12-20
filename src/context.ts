@@ -24,6 +24,9 @@ export function createContextManager(): ContextManager {
   function setContext(context: LoggerContext): void {
     const parsed = loggerContextSchema.parse(context);
     const store = storage.getStore();
+    // Mutating the active store keeps context visible to later continuations
+    // (e.g. Fastify onResponse) that share it; enterWith() would only affect
+    // the current continuation.
     if (store !== undefined) {
       Object.assign(store, parsed);
       return;

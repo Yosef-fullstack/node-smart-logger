@@ -112,6 +112,28 @@ describe('Express adapter', () => {
     await waitForLines(lines, 1);
     expect(lines).toHaveLength(0);
   });
+
+  it('supports skipLogging, user-agent, blank headers, and non-Error rejections', async () => {
+    const { logger, lines } = captureLogger();
+    const app = express();
+    app.use(expressRequestLogger(logger, { skipLogging: true }));
+    app.get('/ok', (_req, res) => { res.json({ traceId: logger.getContext().traceId }); });
+    app.get('/non-error', (_req, _res, next) => { next('plain-error'); });
+    app.use(expressErrorLogger(logger));
+    const port = await listen(createServer(app));
+
+    const okResponse = await fetch(`http://127.0.0.1:${port}/ok`, {
+      headers: { 'x-trace-id': '   ', 'user-agent': 'vitest-agent' },
+    });
+    const okBody = await okResponse.json() as { traceId: string };
+    expect(okBody.traceId).toMatch(/^[0-9a-f-]{36}$/);
+
+    const errResponse = await fetch(`http://127.0.0.1:${port}/non-error`);
+    expect(errResponse.status).toBe(500);
+    await waitForLines(lines, 1);
+    const errorRecord = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(errorRecord.error).toEqual({ message: 'plain-error' });
+  });
 });
 
 describe('Fastify adapter', () => {
@@ -122,6 +144,9 @@ describe('Fastify adapter', () => {
     app.addHook('onResponse', hooks.onResponse);
     app.addHook('onError', hooks.onError);
     app.get('/ok', () => ({ context: logger.getContext() }));
+    app.get('/fail', () => {
+      throw new Error('fastify failure');
+    });
     await app.listen({ port: 0, host: '127.0.0.1' });
     resources.push({ close: (): Promise<unknown> => app.close() });
     const address = app.server.address() as AddressInfo;
@@ -168,6 +193,17 @@ describe('Fastify adapter', () => {
     expect(record.message).toBe('GET /ok?token=%5BREDACTED%5D&mode=read 200');
     expect(record.request).toMatchObject({ url: '/ok?token=%5BREDACTED%5D&mode=read' });
     expect(lines.join('')).not.toContain('topsecret');
+  });
+
+  it('logs errors via Fastify onError hook', async () => {
+    const { logger, lines } = captureLogger();
+    const { port } = await start(logger);
+
+    const response = await fetch(`http://127.0.0.1:${port}/fail`);
+    expect(response.status).toBe(500);
+    await waitForLines(lines, 2);
+    const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records.some((record) => record.level === 'error')).toBe(true);
   });
 });
 

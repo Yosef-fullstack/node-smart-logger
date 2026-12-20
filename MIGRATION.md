@@ -5,8 +5,8 @@
 
 ## Requirements
 
-- **Node.js >= 22.12.0**
-- **ESM only** — use `import`, not `require()`
+- Node.js >= 22.12.0
+- ESM only: use `import`, not `require()`
 
 ```ts
 // v1
@@ -42,10 +42,10 @@ const logger = createLogger('payments', {
 
 | v1 | v2 |
 |---|---|
-| `createLogger(service, logDir?, options)` / `createLoggerFunction` | `createLogger(service, options)` — `logDir` moved into options |
+| `createLogger(service, logDir?, options)` / `createLoggerFunction` | `createLogger(service, options)`: `logDir` moved into options |
 | `consoleEnabled` | `console: 'stdout' \| 'stderr' \| false` |
 | `fileEnabled` (default on) | `files: boolean` (default off) |
-| `LOG_LEVEL`, `LOG_FORMAT`, `LOG_DIR`, `NODE_ENV` env vars | removed — configure via `LoggerOptions` |
+| `LOG_LEVEL`, `LOG_FORMAT`, `LOG_DIR`, `NODE_ENV` env vars | removed: configure via `LoggerOptions` |
 | missing/empty service name → `'default'` | throws (ZodError) |
 
 ## Middleware
@@ -56,20 +56,20 @@ import { createHttpLoggerMiddleware, createErrorLoggerMiddleware } from 'node-sm
 app.use(createHttpLoggerMiddleware(logger));
 app.use(createErrorLoggerMiddleware(logger));
 
-// v2 — express (peer dependency)
+// v2: express (peer dependency)
 import { expressRequestLogger, expressErrorLogger }
   from '@vitaly-yosef/node-smart-logger/middleware/express';
 app.use(expressRequestLogger(logger));
 app.use(expressErrorLogger(logger));
 
-// v2 — fastify
+// v2: fastify
 import { fastifyLogger } from '@vitaly-yosef/node-smart-logger/middleware/fastify';
 const hooks = fastifyLogger(logger);
 fastify.addHook('onRequest', hooks.onRequest);
 fastify.addHook('onResponse', hooks.onResponse);
 fastify.addHook('onError', hooks.onError);
 
-// v2 — koa
+// v2: koa
 import { koaRequestLogger } from '@vitaly-yosef/node-smart-logger/middleware/koa';
 app.use(koaRequestLogger(logger));
 ```
@@ -77,18 +77,18 @@ app.use(koaRequestLogger(logger));
 All adapters accept `{ minStatusToLog, skipLogging }` (replaces
 `logOnlyAuthErrors` / `skipLogging` / `format`).
 
-**Request logs use the `http` level.** The default logger level is `info`,
-which filters `http` out — set `level: 'http'` (or `verbose`/`debug`/`silly`)
+Request logs use the `http` level. The default logger level is `info`,
+which filters `http` out: set `level: 'http'` (or `verbose`/`debug`/`silly`)
 to see request lines.
 
 ## CloudWatch
 
 ```ts
-// v1 — env driven, auto-loaded at import
+// v1: env driven, auto-loaded at import
 process.env.AWS_CLOUDWATCH_ENABLED = 'true';
 process.env.AWS_CLOUDWATCH_GROUP = 'my-group';
 
-// v2 — explicit transport (optional peer deps:
+// v2: explicit transport (optional peer deps:
 // winston-cloudwatch + @aws-sdk/client-cloudwatch-logs)
 import { createCloudWatchTransport }
   from '@vitaly-yosef/node-smart-logger/transports/cloudwatch';
@@ -108,11 +108,11 @@ const logger = createLogger('payments', {
 ## Context
 
 ```ts
-// v1 — package-level global context
+// v1: package-level global context
 import { setContext, getContext, generateTraceId } from 'node-smart-logger';
 setContext({ userId: '1' });
 
-// v2 — per-instance, on the logger
+// v2: per-instance, on the logger
 logger.setContext({ userId: '1' });
 logger.getContext();
 logger.clearContext();
@@ -124,16 +124,16 @@ logger.withOperationContext({ requestId: 'r1' }, () => {
 });
 ```
 
-Context IDs are no longer UUID-restricted — OpenTelemetry/GCP trace IDs are
+Context IDs are no longer UUID-restricted: OpenTelemetry/GCP trace IDs are
 accepted.
 
 ## Rate limiting
 
 ```ts
-// v1 — global limiter + env config
+// v1: global limiter + env config
 import { checkRateLimit, resetRateLimit } from 'node-smart-logger';
 
-// v2 — per logger instance
+// v2: per logger instance
 const logger = createLogger('svc', {
   rateLimit: {
     globalLimit: 1000,              // per windowMs
@@ -141,7 +141,7 @@ const logger = createLogger('svc', {
     perLevelLimits: { debug: 100 },
     samplingRates: { info: 0.1 },   // sampled overflow passes as sampled:true
   },
-  // rateLimit: false — disables limiting entirely
+  // rateLimit: false: disables limiting entirely
 });
 logger.getRateLimitMetrics();
 logger.resetRateLimit();
@@ -150,11 +150,11 @@ logger.resetRateLimit();
 ## Shutdown
 
 ```ts
-// v1 — global shutdown, auto SIGTERM/SIGINT handlers + process.exit
+// v1: global shutdown, auto SIGTERM/SIGINT handlers + process.exit
 import { shutdownLogger } from 'node-smart-logger';
 await shutdownLogger();
 
-// v2 — per-instance, no signal handlers, no process.exit
+// v2: per-instance, no signal handlers, no process.exit
 const result = await logger.shutdown({ timeoutMs: 5000 });
 // result: { timedOut: boolean, errors: Error[] }
 ```
@@ -169,7 +169,7 @@ process.on('SIGTERM', () => {
 
 ## Validation and sanitization
 
-- Invalid options/context **throw `ZodError`** instead of falling back.
+- Invalid options/context throw `ZodError` instead of falling back.
 - `sanitizeForLogging(value, { redactKeys, maxDepth, maxStringLength })` is
   exported from the root entry point with deep redaction, signed-URL and
   circular-reference handling.

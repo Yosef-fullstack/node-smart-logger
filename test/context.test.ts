@@ -121,4 +121,18 @@ describe('ContextManager', () => {
     });
     expect(manager.getContext()).toEqual({});
   });
+
+  it('supports imperative setContext, withOperationContext, and clearContext without an active store', () => {
+    const manager = createContextManager();
+    manager.setContext({ userId: 'top' });
+    expect(manager.getContext()).toEqual({ userId: 'top' });
+
+    const standalone = createContextManager();
+    const operationId = standalone.withOperationContext({ requestId: 'req-top' });
+    expect(standalone.getContext()).toEqual({ requestId: 'req-top', operationId });
+
+    const cleared = createContextManager();
+    cleared.clearContext();
+    expect(cleared.getContext()).toEqual({});
+  });
 });
