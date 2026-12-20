@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0-rc.2] — release candidate
+
+### Fixed
+
+- **`setContext` / `clearContext` / imperative `withOperationContext` propagation:**
+  when an `AsyncLocalStorage` store is already active, mutations update the store
+  in place rather than calling `enterWith()`, so context set inside `async`
+  middleware or hooks (such as Fastify `onRequest` auth hooks) persists into
+  route handlers and `onResponse`.
+- **Relative URL query redaction:** `sanitizeForLogging` now redacts sensitive
+  query parameters (`token`, `X-Amz-Signature`, etc.) in relative URLs such as
+  `/path?token=secret`, not only absolute `http(s)://` URLs.
+- **Transport validation:** `loggerTransportSchema` now verifies `write()` in
+  addition to `log`, `on`, and `end`, rejecting incomplete mock objects upfront.
+
+### Added
+
+- **`silent?: boolean` option on `createLogger`:** allows creating a no-output
+  logger (e.g. in tests) with `console: false, files: false` and clean
+  `shutdown()` without passing dummy transports.
+- **`createStreamTransport(stream)`:** exported helper wrapping any Node.js
+  `Writable` stream as a Winston `LoggerTransport` without requiring consumers
+  to install `winston` directly.
+
 ## [2.0.0-rc.1] — release candidate
 
 Major rewrite of the package. See `MIGRATION.md` for the upgrade guide.

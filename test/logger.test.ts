@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream';
 import winston from 'winston';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createLogger } from '../src/index.js';
+import { createLogger, createStreamTransport } from '../src/index.js';
 import type { ExtendedLogger, LoggerOptions } from '../src/types.js';
 
 const active: ExtendedLogger[] = [];
@@ -132,5 +132,28 @@ describe('createLogger', () => {
     expect(() => createLogger('service', { console: false })).toThrow('At least one');
     expect(() => createLogger('service', { format: 'text', jsonFormat: 'gcp' })).toThrow();
     expect(() => createLogger('')).toThrow();
+  });
+
+  it('supports silent mode without outputs and shuts down cleanly', async () => {
+    const logger = createLogger('silent-service', { console: false, files: false, silent: true });
+    logger.info('ignored');
+    expect(await logger.shutdown()).toEqual({ timedOut: false, errors: [] });
+  });
+
+  it('captures logs via createStreamTransport without direct winston imports', async () => {
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk: Buffer, _encoding, callback): void {
+        lines.push(chunk.toString().trimEnd());
+        callback();
+      },
+    });
+    const logger = createLogger('stream-service', {
+      console: false,
+      transports: [createStreamTransport(stream)],
+    });
+    logger.info('via-helper', { ok: true });
+    expect(await logger.shutdown()).toEqual({ timedOut: false, errors: [] });
+    expect(parse(lines[0])).toMatchObject({ service: 'stream-service', message: 'via-helper', ok: true });
   });
 });

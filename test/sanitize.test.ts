@@ -49,6 +49,13 @@ describe('sanitizeForLogging', () => {
     expect(result).toContain(' now');
   });
 
+  it('redacts sensitive query parameters in relative URLs while preserving benign ones', () => {
+    expect(sanitizeForLogging('/path?token=topsecret&mode=read')).toBe('/path?token=%5BREDACTED%5D&mode=read');
+    expect(sanitizeForLogging('GET /callback?X-Amz-Signature=sig123&page=2 200'))
+      .toBe('GET /callback?X-Amz-Signature=%5BREDACTED%5D&page=2 200');
+    expect(sanitizeForLogging('/items?page=1&sort=asc')).toBe('/items?page=1&sort=asc');
+  });
+
   it('detects cycles but preserves repeated non-circular objects', () => {
     const shared = { value: 1 };
     const input: Record<string, unknown> = { first: shared, second: shared };

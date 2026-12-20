@@ -72,8 +72,9 @@ interface LoggerOptions {
   jsonFormat?: 'default' | 'gcp';   // маппинг GCP (только json)
   console?: 'stdout' | 'stderr' | false; // по умолчанию 'stdout'
   files?: boolean;                  // по умолчанию false
+  silent?: boolean;                 // подавить весь вывод (удобно в тестах)
   logDir?: string;                  // по умолчанию './logs'
-  transports?: LoggerTransport[];   // дополнительные транспорты winston
+  transports?: LoggerTransport[];   // дополнительные транспорты winston (или createStreamTransport(stream))
   rateLimit?: RateLimitConfig | false;
   sanitize?: SanitizeOptions;       // redactKeys, maxDepth, maxStringLength
 }

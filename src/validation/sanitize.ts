@@ -37,23 +37,36 @@ export function createSanitizer(options: SanitizeOptions = {}): (value: unknown)
     const ancestors = new WeakSet<object>();
   
     function sanitizeString(input: string): string {
-      const urlsRedacted = input.replace(/https?:\/\/[^\s<>"']+/gi, (candidate): string => {
-        try {
-          const url = new URL(candidate);
-          if (url.username || url.password) {
-            url.username = REDACTED;
-            url.password = '';
-          }
-          for (const key of new Set(url.searchParams.keys())) {
-            if (sensitiveKeys.has(normalizeKey(key))) {
-              url.searchParams.set(key, REDACTED);
+      const urlsRedacted = input.replace(
+        /(?:https?:\/\/[^\s<>"']+|(?:^|(?<=[\s"'(<]))\/[^\s<>"']*\?[^\s<>"']+)/gi,
+        (candidate): string => {
+          const isRelative = candidate.startsWith('/');
+          try {
+            const url = isRelative
+              ? new URL(candidate, 'http://localhost')
+              : new URL(candidate);
+            let changed = false;
+            if (!isRelative && (url.username || url.password)) {
+              url.username = REDACTED;
+              url.password = '';
+              changed = true;
             }
+            for (const key of new Set(url.searchParams.keys())) {
+              if (sensitiveKeys.has(normalizeKey(key))) {
+                url.searchParams.set(key, REDACTED);
+                changed = true;
+              }
+            }
+            if (!changed) return candidate;
+            if (!isRelative) return url.href;
+            return candidate.startsWith('//')
+              ? url.href.slice('http:'.length)
+              : `${url.pathname}${url.search}${url.hash}`;
+          } catch {
+            return REDACTED;
           }
-          return url.href;
-        } catch {
-          return REDACTED;
-        }
-      });
+        },
+      );
       const escaped = escapeControls(urlsRedacted);
       return escaped.length > maxStringLength
         ? `${escaped.slice(0, maxStringLength)}[TRUNCATED]`

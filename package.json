@@ -1,6 +1,6 @@
 {
   "name": "@vitaly-yosef/node-smart-logger",
-  "version": "2.0.0-rc.1",
+  "version": "2.0.0-rc.2",
   "author": "Vitaly Yosef Trakhtenberg <210890940+Yosef-fullstack@users.noreply.github.com>",
   "description": "Structured logger for Node.js: AsyncLocalStorage context propagation, secret redaction, rate limiting, per-instance shutdown, and optional framework middleware and cloud transports.",
   "license": "MIT",

@@ -70,8 +70,9 @@ interface LoggerOptions {
   jsonFormat?: 'default' | 'gcp';   // GCP field mapping (json only)
   console?: 'stdout' | 'stderr' | false; // default 'stdout'
   files?: boolean;                  // default false
+  silent?: boolean;                 // suppress all outputs (useful in tests)
   logDir?: string;                  // default './logs'
-  transports?: LoggerTransport[];   // extra winston transports
+  transports?: LoggerTransport[];   // extra winston transports (or createStreamTransport(stream))
   rateLimit?: RateLimitConfig | false;
   sanitize?: SanitizeOptions;       // redactKeys, maxDepth, maxStringLength
 }

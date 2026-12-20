@@ -50,11 +50,13 @@ export const loggerTransportSchema: z.ZodType<Logger['transports'][number]> = z.
     value !== null &&
     'log' in value &&
     typeof value.log === 'function' &&
+    'write' in value &&
+    typeof value.write === 'function' &&
     'on' in value &&
     typeof value.on === 'function' &&
     'end' in value &&
     typeof value.end === 'function',
-  { error: 'Expected a Winston transport with log, on, and end methods' },
+  { error: 'Expected a Winston transport with log, write, on, and end methods' },
 );
 
 export type LoggerOptionsShape = {
@@ -63,6 +65,7 @@ export type LoggerOptionsShape = {
   jsonFormat?: z.infer<typeof jsonFormatSchema> | undefined;
   console?: 'stdout' | 'stderr' | false | undefined;
   files?: boolean | undefined;
+  silent?: boolean | undefined;
   logDir?: string | undefined;
   transports?: Logger['transports'][number][] | undefined;
   rateLimit?: z.infer<typeof rateLimitConfigSchema> | false | undefined;
@@ -76,6 +79,7 @@ export const loggerOptionsSchema: z.ZodType<LoggerOptionsShape> = z
     jsonFormat: jsonFormatSchema.optional(),
     console: z.union([z.enum(['stdout', 'stderr']), z.literal(false)]).optional(),
     files: z.boolean().optional(),
+    silent: z.boolean().optional(),
     logDir: z.string().min(1).optional(),
     transports: z.array(loggerTransportSchema).optional(),
     rateLimit: z.union([rateLimitConfigSchema, z.literal(false)]).optional(),

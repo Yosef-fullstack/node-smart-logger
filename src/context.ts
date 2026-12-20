@@ -22,10 +22,23 @@ export function createContextManager(): ContextManager {
   }
 
   function setContext(context: LoggerContext): void {
-    storage.enterWith(mergeContext(context));
+    const parsed = loggerContextSchema.parse(context);
+    const store = storage.getStore();
+    if (store !== undefined) {
+      Object.assign(store, parsed);
+      return;
+    }
+    storage.enterWith(parsed);
   }
 
   function clearContext(): void {
+    const store = storage.getStore();
+    if (store !== undefined) {
+      for (const key of Object.keys(store)) {
+        Reflect.deleteProperty(store, key);
+      }
+      return;
+    }
     storage.enterWith({});
   }
 
@@ -45,6 +58,12 @@ export function createContextManager(): ContextManager {
 
     if (callback !== undefined) {
       return storage.run(operationContext, callback);
+    }
+
+    const store = storage.getStore();
+    if (store !== undefined) {
+      Object.assign(store, operationContext);
+      return operationId;
     }
 
     storage.enterWith(operationContext);
